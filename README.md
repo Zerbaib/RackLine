@@ -16,6 +16,7 @@
 | Arborescence de catégories | ✅ |
 | TUI : arbre, fiche, recherche, formulaires, coffre, réglages | ✅ |
 | GUI (Tauri + xterm.js) : arbre, fiche, onglets, coffre, réglages | ✅ |
+| Ce poste : métriques de la machine qui fait tourner Rackline (Linux, Windows) | ✅ |
 | Client SSH intégré, onglets, vérification des empreintes | ⏳ |
 | Métriques sans agent (Linux, Proxmox, RouterOS) | ⏳ |
 | Tunnel WireGuard intégré (optionnel) | ⏳ |
@@ -28,7 +29,7 @@ Workspace Cargo en Rust :
 
 | Crate | Rôle |
 |---|---|
-| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, arborescence, espace de travail, (tunnel, SSH, métriques à venir) |
+| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, arborescence, espace de travail, métriques de ce poste, (tunnel, SSH, métriques à venir) |
 | `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal |
 | `crates/gui` (`rackline-gui`) | Binaire `rackline-gui` : l'interface graphique (Tauri 2, xterm.js) |
 
@@ -55,6 +56,7 @@ Arbre des hôtes à gauche, onglets et fiche de l'hôte à droite, barre d'état
 | Touche | Action |
 |---|---|
 | `↑` `↓` / `j` `k` | Se déplacer |
+| `h` | Aller sur « Ce poste » |
 | `↵` | Connecter l'hôte (onglet SSH) / replier une catégorie |
 | `t` | Nouvel onglet |
 | `Alt+1..9` | Aller à l'onglet |
@@ -83,6 +85,21 @@ Dans les formulaires : `Tab` / `↓` champ suivant, `←` `→` pour les listes 
 | Coffre | Réglages |
 |---|---|
 | ![Coffre](docs/captures/tui-coffre.png) | ![Réglages](docs/captures/tui-reglages.png) |
+
+## Ce poste
+
+« Ce poste » est la machine qui fait tourner Rackline. Il est toujours en tête de l'arbre, son résumé (CPU, RAM, température) reste dans la barre du haut, et son panneau détaille :
+
+- système (distribution lue dans `/etc/os-release`, ou version de Windows), noyau, modèle de CPU, uptime, charge moyenne ;
+- CPU global et par thread, RAM, swap, occupation de chaque disque ;
+- débit de chaque interface réseau (historique de 60 s dans la TUI) ;
+- capteurs : température CPU, NVMe et GPU, ventilateurs, consommation du processeur (RAPL).
+
+La collecte passe par `sysinfo` et marche sous Linux (Debian, Ubuntu, AlmaLinux, Proxmox…) comme sous Windows. Les ventilateurs et la consommation RAPL ne sont lus que sous Linux ; sous Windows, la charge moyenne n'existe pas. Un capteur absent (machine virtuelle par exemple) n'est simplement pas affiché. Les métriques se rafraîchissent toutes les 2 s et sont masquées quand le coffre est verrouillé.
+
+| TUI | GUI |
+|---|---|
+| ![Ce poste dans la TUI](docs/captures/tui-ce-poste.png) | ![Ce poste dans la GUI](docs/captures/gui-ce-poste.png) |
 
 ## GUI
 
@@ -181,7 +198,7 @@ cargo install cargo-llvm-cov
 cargo llvm-cov --workspace --summary-only --ignore-filename-regex '(main\.rs|testing\.rs)$'
 ```
 
-La TUI est testée sur un terminal virtuel (`ratatui::backend::TestBackend`) avec des scénarios clavier complets. La logique de la GUI est dans `crates/gui/src/api.rs`, testée sans fenêtre ; `main.rs` ne fait que relier les commandes Tauri. La CI (job **Build et tests**) compile tout le workspace, vérifie le formatage et clippy, lance les tests avec une MariaDB de test et échoue sous 95 % de couverture. Une PR vers `main` ne peut être mergée que si ce job est vert.
+La TUI est testée sur un terminal virtuel (`ratatui::backend::TestBackend`) avec des scénarios clavier complets. La logique de la GUI est dans `crates/gui/src/api.rs`, testée sans fenêtre ; `main.rs` ne fait que relier les commandes Tauri. La CI (job **Build et tests**) compile tout le workspace, vérifie le formatage et clippy, lance les tests avec une MariaDB de test et échoue sous 95 % de couverture. Une PR vers `main` ne peut être mergée que si ce job est vert. Un second job compile tout sous Windows et y lance les tests du core et de la TUI.
 
 ## Sécurité
 
