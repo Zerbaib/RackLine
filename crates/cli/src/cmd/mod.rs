@@ -75,6 +75,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Cred(c) => secrets::run_cred(&session::open(&path).await?, c).await,
         Command::Key(c) => secrets::run_key(&session::open(&path).await?, c).await,
         Command::Tunnel(c) => tunnel::run(&path, c).await,
+        Command::Tui => crate::tui::run(&path).await,
     }
 }
 

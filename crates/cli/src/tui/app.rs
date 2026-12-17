@@ -1,0 +1,473 @@
+//! État de la TUI.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use rackline_core::model::{Host, HostKind, Id, NewHost};
+use rackline_core::tree::{Row, Tree};
+use rackline_core::workspace::Workspace;
+
+/// Ligne affichée dans l'arbre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    Category {
+        id: Id,
+        name: String,
+        depth: usize,
+        collapsed: bool,
+        count: usize,
+    },
+    Host {
+        host: Host,
+        depth: usize,
+    },
+    Header {
+        label: String,
+    },
+}
+
+/// Champ d'un formulaire.
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub label: &'static str,
+    pub value: String,
+    pub choices: Option<Vec<String>>,
+    pub secret: bool,
+}
+
+impl Field {
+    pub fn text(label: &'static str, value: impl Into<String>) -> Self {
+        Self {
+            label,
+            value: value.into(),
+            choices: None,
+            secret: false,
+        }
+    }
+
+    pub fn choice(label: &'static str, value: impl Into<String>, choices: Vec<String>) -> Self {
+        Self {
+            label,
+            value: value.into(),
+            choices: Some(choices),
+            secret: false,
+        }
+    }
+
+    /// Passe au choix suivant (ou précédent).
+    pub fn cycle(&mut self, step: isize) {
+        if let Some(c) = &self.choices {
+            let i = c.iter().position(|x| *x == self.value).unwrap_or(0) as isize;
+            let n = c.len() as isize;
+            self.value = c[((i + step).rem_euclid(n)) as usize].clone();
+        }
+    }
+}
+
+/// Que fait le formulaire une fois validé ?
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormKind {
+    AddHost,
+    EditHost(Id),
+    AddCategory,
+    RenameCategory(Id),
+}
+
+#[derive(Debug, Clone)]
+pub struct Form {
+    pub kind: FormKind,
+    pub title: String,
+    pub fields: Vec<Field>,
+    pub focus: usize,
+    pub error: Option<String>,
+}
+
+/// Mode courant de l'interface.
+#[derive(Debug, Clone)]
+pub enum Mode {
+    Normal,
+    Search,
+    Form(Form),
+    Confirm { question: String, action: Confirm },
+    Help,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confirm {
+    DeleteHost(Id),
+    DeleteCategory(Id),
+}
+
+/// Onglet de session (les sessions SSH arrivent avec le client SSH).
+#[derive(Debug, Clone)]
+pub struct Tab {
+    pub title: String,
+}
+
+pub struct App {
+    pub ws: Workspace,
+    pub tree: Tree,
+    pub items: Vec<Item>,
+    pub selected: usize,
+    pub collapsed: HashSet<Id>,
+    pub search: String,
+    pub mode: Mode,
+    pub tabs: Vec<Tab>,
+    pub active_tab: usize,
+    pub status: String,
+    pub last_activity: Instant,
+    pub quit: bool,
+    pub locked: bool,
+    /// Identifiants par id : (nom, utilisateur).
+    pub creds: HashMap<Id, (String, String)>,
+    /// Clés SSH par id : nom.
+    pub keys: HashMap<Id, String>,
+}
+
+impl App {
+    pub async fn new(ws: Workspace) -> anyhow::Result<Self> {
+        let tree = ws.tree().await?;
+        let mut app = Self {
+            ws,
+            tree,
+            items: Vec::new(),
+            selected: 0,
+            collapsed: HashSet::new(),
+            search: String::new(),
+            mode: Mode::Normal,
+            tabs: vec![Tab {
+                title: "Accueil".into(),
+            }],
+            active_tab: 0,
+            status: "Prêt. ? pour l'aide.".into(),
+            last_activity: Instant::now(),
+            quit: false,
+            locked: false,
+            creds: HashMap::new(),
+            keys: HashMap::new(),
+        };
+        app.reload().await?;
+        app.select_first_host();
+        Ok(app)
+    }
+
+    /// Recharge l'arbre depuis la base.
+    pub async fn reload(&mut self) -> anyhow::Result<()> {
+        self.tree = self.ws.tree().await?;
+        self.creds = self
+            .ws
+            .db
+            .credentials()
+            .await?
+            .into_iter()
+            .map(|c| (c.id, (c.name, c.username)))
+            .collect();
+        self.keys = self
+            .ws
+            .db
+            .ssh_keys()
+            .await?
+            .into_iter()
+            .map(|k| (k.id, k.name))
+            .collect();
+        self.rebuild();
+        Ok(())
+    }
+
+    /// Recalcule les lignes affichées (filtre + replis).
+    pub fn rebuild(&mut self) {
+        let tree = self.tree.filter(&self.search);
+        let searching = !self.search.trim().is_empty();
+        let mut items = Vec::new();
+        let mut hidden_below: Option<usize> = None;
+        let rows = tree.rows();
+        let mut header_done = false;
+        for row in rows {
+            match row {
+                Row::Category { category, depth } => {
+                    if let Some(d) = hidden_below {
+                        if depth > d {
+                            continue;
+                        }
+                        hidden_below = None;
+                    }
+                    let collapsed = !searching && self.collapsed.contains(&category.id);
+                    let count = tree
+                        .find_path(&tree.path_of(category.id).unwrap_or_default())
+                        .map(|n| Tree::all_hosts(n).len())
+                        .unwrap_or(0);
+                    items.push(Item::Category {
+                        id: category.id,
+                        name: category.name.clone(),
+                        depth,
+                        collapsed,
+                        count,
+                    });
+                    if collapsed {
+                        hidden_below = Some(depth);
+                    }
+                }
+                Row::Host { host, depth } => {
+                    if let Some(d) = hidden_below {
+                        if depth > d {
+                            continue;
+                        }
+                        hidden_below = None;
+                    }
+                    if depth == 0 && !header_done {
+                        header_done = true;
+                        items.push(Item::Header {
+                            label: "Sans catégorie".into(),
+                        });
+                    }
+                    items.push(Item::Host {
+                        host: host.clone(),
+                        depth,
+                    });
+                }
+            }
+        }
+        self.items = items;
+        if self.selected >= self.items.len() {
+            self.selected = self.items.len().saturating_sub(1);
+        }
+        if matches!(self.items.get(self.selected), Some(Item::Header { .. })) {
+            self.move_selection(1);
+        }
+    }
+
+    pub fn select_first_host(&mut self) {
+        if let Some(i) = self
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Host { .. }))
+        {
+            self.selected = i;
+        }
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.items.is_empty() {
+            return;
+        }
+        let n = self.items.len() as isize;
+        let mut i = self.selected as isize;
+        for _ in 0..n {
+            i = (i + delta).clamp(0, n - 1);
+            if !matches!(self.items[i as usize], Item::Header { .. }) {
+                break;
+            }
+            if i == 0 || i == n - 1 {
+                break;
+            }
+        }
+        self.selected = i as usize;
+    }
+
+    pub fn selected_item(&self) -> Option<&Item> {
+        self.items.get(self.selected)
+    }
+
+    pub fn selected_host(&self) -> Option<&Host> {
+        match self.selected_item() {
+            Some(Item::Host { host, .. }) => Some(host),
+            _ => None,
+        }
+    }
+
+    /// Catégorie du contexte : la catégorie sélectionnée ou celle de
+    /// l'hôte sélectionné.
+    pub fn context_category(&self) -> Option<Id> {
+        match self.selected_item() {
+            Some(Item::Category { id, .. }) => Some(*id),
+            Some(Item::Host { host, .. }) => host.category_id,
+            _ => None,
+        }
+    }
+
+    pub fn toggle_collapse(&mut self) {
+        if let Some(Item::Category { id, .. }) = self.selected_item() {
+            let id = *id;
+            if !self.collapsed.remove(&id) {
+                self.collapsed.insert(id);
+            }
+            self.rebuild();
+        }
+    }
+
+    pub fn category_paths(&self) -> Vec<String> {
+        let mut v = vec!["/".to_owned()];
+        fn walk(n: &rackline_core::tree::CategoryNode, prefix: &str, v: &mut Vec<String>) {
+            let p = if prefix.is_empty() {
+                n.category.name.clone()
+            } else {
+                format!("{prefix}/{}", n.category.name)
+            };
+            v.push(p.clone());
+            for c in &n.children {
+                walk(c, &p, v);
+            }
+        }
+        for r in &self.tree.roots {
+            walk(r, "", &mut v);
+        }
+        v
+    }
+
+    pub async fn credential_names(&self) -> Vec<String> {
+        let mut v = vec!["-".to_owned()];
+        if let Ok(c) = self.ws.db.credentials().await {
+            v.extend(c.into_iter().map(|c| c.name));
+        }
+        v
+    }
+
+    pub async fn key_names(&self) -> Vec<String> {
+        let mut v = vec!["-".to_owned()];
+        if let Ok(k) = self.ws.db.ssh_keys().await {
+            v.extend(k.into_iter().map(|k| k.name));
+        }
+        v
+    }
+
+    pub async fn host_form(&self, existing: Option<&Host>) -> Form {
+        let kinds: Vec<String> = HostKind::ALL
+            .iter()
+            .map(|k| k.as_str().to_owned())
+            .collect();
+        let cat_path = existing
+            .and_then(|h| h.category_id)
+            .or(if existing.is_none() {
+                self.context_category()
+            } else {
+                None
+            })
+            .and_then(|id| self.tree.path_of(id))
+            .unwrap_or_else(|| "/".into());
+        let creds = self.credential_names().await;
+        let keys = self.key_names().await;
+        let cred = match existing.and_then(|h| h.credential_id) {
+            Some(id) => self
+                .ws
+                .db
+                .credential(id)
+                .await
+                .map(|c| c.name)
+                .unwrap_or("-".into()),
+            None => "-".into(),
+        };
+        let key = match existing.and_then(|h| h.ssh_key_id) {
+            Some(id) => self
+                .ws
+                .db
+                .ssh_key(id)
+                .await
+                .map(|k| k.name)
+                .unwrap_or("-".into()),
+            None => "-".into(),
+        };
+        Form {
+            kind: match existing {
+                Some(h) => FormKind::EditHost(h.id),
+                None => FormKind::AddHost,
+            },
+            title: match existing {
+                Some(h) => format!(" Modifier {} ", h.name),
+                None => " Nouvel hôte ".into(),
+            },
+            fields: vec![
+                Field::text("Nom", existing.map(|h| h.name.clone()).unwrap_or_default()),
+                Field::text(
+                    "Adresse",
+                    existing.map(|h| h.address.clone()).unwrap_or_default(),
+                ),
+                Field::text("Port", existing.map(|h| h.port).unwrap_or(22).to_string()),
+                Field::choice(
+                    "Type",
+                    existing.map(|h| h.kind.as_str()).unwrap_or("linux"),
+                    kinds,
+                ),
+                Field::choice("Catégorie", cat_path, self.category_paths()),
+                Field::choice("Identifiant", cred, creds),
+                Field::choice("Clé SSH", key, keys),
+                Field::text(
+                    "Notes",
+                    existing.map(|h| h.notes.clone()).unwrap_or_default(),
+                ),
+            ],
+            focus: 0,
+            error: None,
+        }
+    }
+
+    /// Enregistre le formulaire ; rend un message d'erreur sinon.
+    pub async fn submit(&mut self, form: &Form) -> Result<String, String> {
+        let v = |i: usize| form.fields[i].value.trim().to_owned();
+        match &form.kind {
+            FormKind::AddHost | FormKind::EditHost(_) => {
+                let port: u16 = v(2).parse().map_err(|_| "port invalide".to_owned())?;
+                let kind: HostKind = v(3)
+                    .parse()
+                    .map_err(|e: rackline_core::Error| e.to_string())?;
+                let category_id = if v(4) == "/" {
+                    None
+                } else {
+                    self.tree.find_path(&v(4)).map(|n| n.category.id)
+                };
+                let creds = self.ws.db.credentials().await.map_err(|e| e.to_string())?;
+                let credential_id = creds.iter().find(|c| c.name == v(5)).map(|c| c.id);
+                let keys = self.ws.db.ssh_keys().await.map_err(|e| e.to_string())?;
+                let ssh_key_id = keys.iter().find(|k| k.name == v(6)).map(|k| k.id);
+                let new = NewHost {
+                    category_id,
+                    name: v(0),
+                    address: v(1),
+                    port,
+                    kind,
+                    credential_id,
+                    ssh_key_id,
+                    wg_profile_id: None,
+                    notes: form.fields[7].value.clone(),
+                };
+                let h = match form.kind {
+                    FormKind::EditHost(id) => self.ws.db.update_host(id, &new).await,
+                    _ => self.ws.db.create_host(&new).await,
+                }
+                .map_err(|e| e.to_string())?;
+                self.reload().await.map_err(|e| e.to_string())?;
+                if let Some(i) = self
+                    .items
+                    .iter()
+                    .position(|it| matches!(it, Item::Host { host, .. } if host.id == h.id))
+                {
+                    self.selected = i;
+                }
+                Ok(format!("Hôte {} enregistré.", h.name))
+            }
+            FormKind::AddCategory => {
+                let parent = if v(1) == "/" {
+                    None
+                } else {
+                    self.tree.find_path(&v(1)).map(|n| n.category.id)
+                };
+                let c = self
+                    .ws
+                    .db
+                    .create_category(parent, &v(0))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                self.reload().await.map_err(|e| e.to_string())?;
+                Ok(format!("Catégorie {} créée.", c.name))
+            }
+            FormKind::RenameCategory(id) => {
+                self.ws
+                    .db
+                    .rename_category(*id, &v(0))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                self.reload().await.map_err(|e| e.to_string())?;
+                Ok("Catégorie renommée.".into())
+            }
+        }
+    }
+}

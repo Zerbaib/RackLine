@@ -1,0 +1,312 @@
+//! Interface terminal (`rackline tui`).
+//!
+//! Même découpage que la GUI : arbre des hôtes à gauche, onglets et fiche
+//! de l'hôte à droite, barre d'état en bas.
+
+mod app;
+mod ui;
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use rackline_core::workspace::Workspace;
+use rackline_core::{Error, agent};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::{DefaultTerminal, Terminal};
+use zeroize::Zeroizing;
+
+use app::{App, Confirm, Field, Form, FormKind, Item, Mode, Tab};
+
+/// Lance la TUI.
+pub async fn run(path: &Path) -> Result<()> {
+    if !path.exists() {
+        anyhow::bail!("aucune configuration : lancez d'abord `rackline init`");
+    }
+    let mut terminal = ratatui::init();
+    let res = main_loop(&mut terminal, path).await;
+    ratatui::restore();
+    res
+}
+
+async fn main_loop(terminal: &mut DefaultTerminal, path: &Path) -> Result<()> {
+    // Agent déjà déverrouillé : pas d'écran de verrouillage.
+    let mut ws = match agent::get_keys().await? {
+        Some(keys) => Workspace::open_with_keys(path, keys).await.ok(),
+        None => None,
+    };
+    loop {
+        let w = match ws.take() {
+            Some(w) => w,
+            None => match unlock_screen(terminal, path).await? {
+                Some(w) => w,
+                None => return Ok(()),
+            },
+        };
+        let mut app = App::new(w).await?;
+        run_app(terminal, &mut app).await?;
+        if app.quit {
+            return Ok(());
+        }
+        // Verrouillé : on oublie l'espace de travail (et donc les clés).
+        drop(app);
+    }
+}
+
+async fn unlock_screen<B: ratatui::backend::Backend>(
+    terminal: &mut Terminal<B>,
+    path: &Path,
+) -> Result<Option<Workspace>> {
+    let mut pw = Zeroizing::new(String::new());
+    let mut error: Option<String> = None;
+    loop {
+        terminal.draw(|f| ui::draw_lock(f, pw.chars().count(), error.as_deref()))?;
+        let Event::Key(k) = event::read()? else {
+            continue;
+        };
+        if k.kind != KeyEventKind::Press {
+            continue;
+        }
+        match k.code {
+            KeyCode::Esc => return Ok(None),
+            KeyCode::Enter => {
+                error = Some("Déverrouillage…".into());
+                terminal.draw(|f| ui::draw_lock(f, pw.chars().count(), error.as_deref()))?;
+                match Workspace::open(path, &pw).await {
+                    Ok(w) => return Ok(Some(w)),
+                    Err(Error::BadPassword) => error = Some("Mot de passe incorrect".into()),
+                    Err(e) => error = Some(e.to_string()),
+                }
+                pw.clear();
+            }
+            KeyCode::Backspace => {
+                pw.pop();
+            }
+            KeyCode::Char(c) => pw.push(c),
+            _ => {}
+        }
+    }
+}
+
+async fn run_app<B: ratatui::backend::Backend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+) -> Result<()> {
+    let lock_after = match app.ws.config.vault.lock_after_minutes {
+        0 => None,
+        m => Some(Duration::from_secs(u64::from(m) * 60)),
+    };
+    while !app.quit && !app.locked {
+        terminal.draw(|f| ui::draw(f, app))?;
+        if !event::poll(Duration::from_millis(250))? {
+            if lock_after.is_some_and(|d| app.last_activity.elapsed() >= d) {
+                app.locked = true;
+            }
+            continue;
+        }
+        if let Event::Key(k) = event::read()? {
+            if k.kind == KeyEventKind::Press {
+                app.last_activity = Instant::now();
+                handle_key(app, k).await;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Traite une touche (rendu public pour les tests).
+pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
+    let mode = std::mem::replace(&mut app.mode, Mode::Normal);
+    app.mode = match mode {
+        Mode::Normal => {
+            normal_key(app, k).await;
+            return;
+        }
+        Mode::Help => Mode::Normal,
+        Mode::Search => match k.code {
+            KeyCode::Esc => {
+                app.search.clear();
+                app.rebuild();
+                Mode::Normal
+            }
+            KeyCode::Enter => Mode::Normal,
+            KeyCode::Backspace => {
+                app.search.pop();
+                app.rebuild();
+                Mode::Search
+            }
+            KeyCode::Char(c) => {
+                app.search.push(c);
+                app.rebuild();
+                app.select_first_host();
+                Mode::Search
+            }
+            KeyCode::Down => {
+                app.move_selection(1);
+                Mode::Search
+            }
+            KeyCode::Up => {
+                app.move_selection(-1);
+                Mode::Search
+            }
+            _ => Mode::Search,
+        },
+        Mode::Confirm { question, action } => match k.code {
+            KeyCode::Char('o') | KeyCode::Char('y') => {
+                let r = match action {
+                    Confirm::DeleteHost(id) => app.ws.db.delete_host(id).await,
+                    Confirm::DeleteCategory(id) => app.ws.db.delete_category(id).await,
+                };
+                app.status = match r {
+                    Ok(()) => "Supprimé.".into(),
+                    Err(e) => e.to_string(),
+                };
+                let _ = app.reload().await;
+                Mode::Normal
+            }
+            KeyCode::Char('n') | KeyCode::Esc => Mode::Normal,
+            _ => Mode::Confirm { question, action },
+        },
+        Mode::Form(mut form) => match form_key(&mut form, k) {
+            FormAction::Cancel => Mode::Normal,
+            FormAction::Stay => Mode::Form(form),
+            FormAction::Submit => match app.submit(&form).await {
+                Ok(msg) => {
+                    app.status = msg;
+                    Mode::Normal
+                }
+                Err(e) => {
+                    form.error = Some(e);
+                    Mode::Form(form)
+                }
+            },
+        },
+    };
+}
+
+enum FormAction {
+    Stay,
+    Cancel,
+    Submit,
+}
+
+fn form_key(form: &mut Form, k: KeyEvent) -> FormAction {
+    form.error = None;
+    let n = form.fields.len();
+    let field = &mut form.fields[form.focus];
+    match k.code {
+        KeyCode::Esc => return FormAction::Cancel,
+        KeyCode::Enter => return FormAction::Submit,
+        KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % n,
+        KeyCode::BackTab | KeyCode::Up => form.focus = (form.focus + n - 1) % n,
+        KeyCode::Left if field.choices.is_some() => field.cycle(-1),
+        KeyCode::Right if field.choices.is_some() => field.cycle(1),
+        KeyCode::Backspace if field.choices.is_none() => {
+            field.value.pop();
+        }
+        KeyCode::Char(c) if field.choices.is_none() => field.value.push(c),
+        _ => {}
+    }
+    FormAction::Stay
+}
+
+async fn normal_key(app: &mut App, k: KeyEvent) {
+    if k.modifiers.contains(KeyModifiers::ALT) {
+        if let KeyCode::Char(c @ '1'..='9') = k.code {
+            let i = c as usize - '1' as usize;
+            if i < app.tabs.len() {
+                app.active_tab = i;
+            }
+        }
+        return;
+    }
+    match k.code {
+        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
+        KeyCode::Char('L') => {
+            let _ = agent::lock().await;
+            app.locked = true;
+        }
+        KeyCode::Char('?') => app.mode = Mode::Help,
+        KeyCode::Down | KeyCode::Char('j') => app.move_selection(1),
+        KeyCode::Up | KeyCode::Char('k') => app.move_selection(-1),
+        KeyCode::Home => app.selected = 0,
+        KeyCode::End => app.selected = app.items.len().saturating_sub(1),
+        KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right => app.toggle_collapse(),
+        KeyCode::Char('/') => app.mode = Mode::Search,
+        KeyCode::F(5) => {
+            app.status = match app.reload().await {
+                Ok(()) => "Rechargé depuis la base.".into(),
+                Err(e) => e.to_string(),
+            }
+        }
+        KeyCode::Char('a') => {
+            let form = app.host_form(None).await;
+            app.mode = Mode::Form(form);
+        }
+        KeyCode::Char('e') => {
+            if let Some(h) = app.selected_host().cloned() {
+                let form = app.host_form(Some(&h)).await;
+                app.mode = Mode::Form(form);
+            }
+        }
+        KeyCode::Char('c') => {
+            let parent = app
+                .context_category()
+                .and_then(|id| app.tree.path_of(id))
+                .unwrap_or_else(|| "/".into());
+            app.mode = Mode::Form(Form {
+                kind: FormKind::AddCategory,
+                title: " Nouvelle catégorie ".into(),
+                fields: vec![
+                    Field::text("Nom", ""),
+                    Field::choice("Parent", parent, app.category_paths()),
+                ],
+                focus: 0,
+                error: None,
+            });
+        }
+        KeyCode::Char('r') => {
+            if let Some(Item::Category { id, name, .. }) = app.selected_item().cloned() {
+                app.mode = Mode::Form(Form {
+                    kind: FormKind::RenameCategory(id),
+                    title: " Renommer la catégorie ".into(),
+                    fields: vec![Field::text("Nom", name)],
+                    focus: 0,
+                    error: None,
+                });
+            }
+        }
+        KeyCode::Char('d') | KeyCode::Delete => match app.selected_item().cloned() {
+            Some(Item::Host { host, .. }) => {
+                app.mode = Mode::Confirm {
+                    question: format!("Supprimer l'hôte {} ?", host.name),
+                    action: Confirm::DeleteHost(host.id),
+                }
+            }
+            Some(Item::Category { id, name, .. }) => {
+                app.mode = Mode::Confirm {
+                    question: format!("Supprimer {name} et ses sous-catégories ?"),
+                    action: Confirm::DeleteCategory(id),
+                }
+            }
+            _ => {}
+        },
+        KeyCode::Enter | KeyCode::Char('t') => {
+            if let Some(h) = app.selected_host().cloned() {
+                app.tabs.push(Tab {
+                    title: h.name.clone(),
+                });
+                app.active_tab = app.tabs.len() - 1;
+                app.status = format!("Onglet {} ouvert (session SSH : à venir).", h.name);
+            } else {
+                app.toggle_collapse();
+            }
+        }
+        KeyCode::Char('w') if app.active_tab > 0 => {
+            app.tabs.remove(app.active_tab);
+            app.active_tab -= 1;
+        }
+        _ => {}
+    }
+}
