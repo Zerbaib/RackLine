@@ -24,6 +24,11 @@ async fn status(s: State<'_, GuiState>) -> R<api::Status> {
 }
 
 #[tauri::command]
+async fn poste(s: State<'_, GuiState>) -> R<rackline_core::poste::Snapshot> {
+    s.poste().await.map_err(e)
+}
+
+#[tauri::command]
 async fn setup(s: State<'_, GuiState>, form: SetupForm) -> R<()> {
     s.setup(form).await.map_err(e)
 }
@@ -148,6 +153,7 @@ fn main() {
         .manage(GuiState::new(path))
         .invoke_handler(tauri::generate_handler![
             status,
+            poste,
             setup,
             unlock,
             lock,
