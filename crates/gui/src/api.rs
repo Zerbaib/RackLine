@@ -1,0 +1,457 @@
+//! Logique de la GUI, indépendante de Tauri (testable sans fenêtre).
+//!
+//! Chaque commande Tauri de `main.rs` appelle une fonction de ce module.
+//! L'état garde l'espace de travail ouvert ; il est vidé au verrouillage,
+//! ce qui efface les clés de la mémoire.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use rackline_core::config::Config;
+use rackline_core::model::{Host, HostKind, Id, NewHost};
+use rackline_core::tree::Tree;
+use rackline_core::workspace::Workspace;
+use rackline_core::{Error, Result};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
+
+/// État partagé de la GUI.
+pub struct GuiState {
+    pub config_path: PathBuf,
+    inner: Mutex<Inner>,
+}
+
+struct Inner {
+    ws: Option<Workspace>,
+    last_activity: Instant,
+}
+
+/// État global affiché dans la barre du haut.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Status {
+    pub configured: bool,
+    pub unlocked: bool,
+    pub tunnel_enabled: bool,
+    pub tunnel_address: String,
+    pub database: String,
+    pub lock_after_minutes: u32,
+    pub hosts: usize,
+}
+
+/// Paramètres du premier lancement.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SetupForm {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub name: String,
+    pub db_password: String,
+    pub master: String,
+}
+
+/// Hôte tel que saisi dans le formulaire.
+#[derive(Debug, Clone, Deserialize)]
+pub struct HostForm {
+    pub id: Option<Id>,
+    pub category_id: Option<Id>,
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    pub kind: String,
+    pub credential_id: Option<Id>,
+    pub ssh_key_id: Option<Id>,
+    pub notes: String,
+}
+
+/// Fiche d'un hôte, prête à afficher.
+#[derive(Debug, Clone, Serialize)]
+pub struct HostDetail {
+    pub host: Host,
+    pub category_path: Option<String>,
+    pub credential: Option<String>,
+    pub ssh_key: Option<String>,
+    pub fingerprints: Vec<String>,
+}
+
+/// Entrées du coffre (sans aucun secret).
+#[derive(Debug, Clone, Serialize)]
+pub struct VaultView {
+    pub credentials: Vec<CredentialView>,
+    pub keys: Vec<KeyView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CredentialView {
+    pub id: Id,
+    pub name: String,
+    pub username: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct KeyView {
+    pub id: Id,
+    pub name: String,
+    pub key_type: String,
+    pub public_key: String,
+}
+
+/// Réglages modifiables depuis la GUI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Settings {
+    pub tunnel_enabled: bool,
+    pub tunnel_address: String,
+    pub peer_public_key: String,
+    pub endpoint: String,
+    pub allowed_ips: String,
+    pub keepalive: u16,
+    /// Vide = inchangée. Jamais renvoyée par `settings()`.
+    #[serde(default)]
+    pub private_key: String,
+    pub has_private_key: bool,
+    pub lock_after_minutes: u32,
+}
+
+impl GuiState {
+    pub fn new(config_path: PathBuf) -> Self {
+        Self {
+            config_path,
+            inner: Mutex::new(Inner {
+                ws: None,
+                last_activity: Instant::now(),
+            }),
+        }
+    }
+
+    /// Exécute `f` avec l'espace de travail ouvert, en verrouillant d'abord
+    /// si le délai d'inactivité est dépassé.
+    async fn with_ws<T>(&self, f: impl AsyncFnOnce(&mut Workspace) -> Result<T>) -> Result<T> {
+        let mut inner = self.inner.lock().await;
+        if let Some(ws) = &inner.ws {
+            let minutes = ws.config.vault.lock_after_minutes;
+            if minutes > 0
+                && inner.last_activity.elapsed() >= Duration::from_secs(u64::from(minutes) * 60)
+            {
+                inner.ws = None;
+            }
+        }
+        inner.last_activity = Instant::now();
+        let ws = inner.ws.as_mut().ok_or(Error::Locked)?;
+        f(ws).await
+    }
+
+    /// Force l'expiration (tests).
+    #[cfg(test)]
+    async fn expire(&self) {
+        self.inner.lock().await.last_activity = Instant::now() - Duration::from_secs(3600 * 24);
+    }
+
+    pub async fn status(&self) -> Status {
+        let inner = self.inner.lock().await;
+        let config = match &inner.ws {
+            Some(ws) => ws.config.clone(),
+            None => Config::load(&self.config_path).unwrap_or_default(),
+        };
+        let hosts = match &inner.ws {
+            Some(ws) => ws.db.hosts().await.map(|h| h.len()).unwrap_or(0),
+            None => 0,
+        };
+        Status {
+            configured: self.config_path.exists(),
+            unlocked: inner.ws.is_some(),
+            tunnel_enabled: config.tunnel.enabled,
+            tunnel_address: config.tunnel.address.clone(),
+            database: format!(
+                "{}@{}:{}",
+                config.database.name, config.database.host, config.database.port
+            ),
+            lock_after_minutes: config.vault.lock_after_minutes,
+            hosts,
+        }
+    }
+
+    /// Premier lancement : écrit la configuration et ouvre le coffre.
+    pub async fn setup(&self, form: SetupForm) -> Result<()> {
+        if form.master.is_empty() {
+            return Err(Error::Invalid("mot de passe maître vide".into()));
+        }
+        let mut config = Config::default();
+        config.database.host = form.host.trim().into();
+        config.database.port = form.port;
+        config.database.user = form.user.trim().into();
+        config.database.name = form.name.trim().into();
+        let key = config.unlock_local(form.master.as_bytes())?;
+        config.set_db_password(&key, &form.db_password)?;
+        config.save(&self.config_path)?;
+        match Workspace::open(&self.config_path, &form.master).await {
+            Ok(ws) => {
+                self.set_ws(ws).await;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&self.config_path);
+                Err(e)
+            }
+        }
+    }
+
+    async fn set_ws(&self, ws: Workspace) {
+        let mut inner = self.inner.lock().await;
+        inner.ws = Some(ws);
+        inner.last_activity = Instant::now();
+    }
+
+    pub async fn unlock(&self, password: &str) -> Result<()> {
+        let ws = Workspace::open(&self.config_path, password).await?;
+        self.set_ws(ws).await;
+        Ok(())
+    }
+
+    /// Verrouille : l'espace de travail et ses clés sont effacés.
+    pub async fn lock(&self) {
+        self.inner.lock().await.ws = None;
+    }
+
+    pub async fn tree(&self) -> Result<Tree> {
+        self.with_ws(async |ws| ws.tree().await).await
+    }
+
+    pub async fn host_detail(&self, id: Id) -> Result<HostDetail> {
+        self.with_ws(async |ws| {
+            let host = ws.db.host(id).await?;
+            let tree = ws.tree().await?;
+            let credential = match host.credential_id {
+                Some(c) => {
+                    let c = ws.db.credential(c).await?;
+                    Some(format!("{} ({})", c.name, c.username))
+                }
+                None => None,
+            };
+            let ssh_key = match host.ssh_key_id {
+                Some(k) => Some(ws.db.ssh_key(k).await?.name),
+                None => None,
+            };
+            let fingerprints = ws
+                .db
+                .known_hosts(id)
+                .await?
+                .into_iter()
+                .map(|k| format!("{} {}", k.key_type, k.fingerprint))
+                .collect();
+            Ok(HostDetail {
+                category_path: host.category_id.and_then(|c| tree.path_of(c)),
+                host,
+                credential,
+                ssh_key,
+                fingerprints,
+            })
+        })
+        .await
+    }
+
+    pub async fn save_host(&self, form: HostForm) -> Result<Host> {
+        let kind: HostKind = form.kind.parse()?;
+        let new = NewHost {
+            category_id: form.category_id,
+            name: form.name,
+            address: form.address,
+            port: form.port,
+            kind,
+            credential_id: form.credential_id,
+            ssh_key_id: form.ssh_key_id,
+            wg_profile_id: None,
+            notes: form.notes,
+        };
+        self.with_ws(async |ws| match form.id {
+            Some(id) => ws.db.update_host(id, &new).await,
+            None => ws.db.create_host(&new).await,
+        })
+        .await
+    }
+
+    pub async fn delete_host(&self, id: Id) -> Result<()> {
+        self.with_ws(async |ws| ws.db.delete_host(id).await).await
+    }
+
+    pub async fn move_host(&self, id: Id, category_id: Option<Id>) -> Result<()> {
+        self.with_ws(async |ws| ws.db.move_host(id, category_id).await)
+            .await
+    }
+
+    pub async fn create_category(&self, parent_id: Option<Id>, name: &str) -> Result<Id> {
+        self.with_ws(async |ws| Ok(ws.db.create_category(parent_id, name).await?.id))
+            .await
+    }
+
+    pub async fn update_category(&self, id: Id, name: &str, parent_id: Option<Id>) -> Result<()> {
+        self.with_ws(async |ws| {
+            ws.db.rename_category(id, name).await?;
+            if ws.db.category(id).await?.parent_id != parent_id {
+                ws.db.move_category(id, parent_id).await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn shift_category(&self, id: Id, delta: i32) -> Result<()> {
+        self.with_ws(async |ws| ws.db.shift_category(id, delta).await)
+            .await
+    }
+
+    pub async fn delete_category(&self, id: Id) -> Result<()> {
+        self.with_ws(async |ws| ws.db.delete_category(id).await)
+            .await
+    }
+
+    pub async fn vault(&self) -> Result<VaultView> {
+        self.with_ws(async |ws| {
+            Ok(VaultView {
+                credentials: ws
+                    .db
+                    .credentials()
+                    .await?
+                    .into_iter()
+                    .map(|c| CredentialView {
+                        id: c.id,
+                        name: c.name,
+                        username: c.username,
+                    })
+                    .collect(),
+                keys: ws
+                    .db
+                    .ssh_keys()
+                    .await?
+                    .into_iter()
+                    .map(|k| KeyView {
+                        id: k.id,
+                        name: k.name,
+                        key_type: k.key_type,
+                        public_key: k.public_key,
+                    })
+                    .collect(),
+            })
+        })
+        .await
+    }
+
+    pub async fn add_credential(&self, name: &str, username: &str, password: &str) -> Result<Id> {
+        if name.trim().is_empty() || username.trim().is_empty() {
+            return Err(Error::Invalid("nom et utilisateur obligatoires".into()));
+        }
+        self.with_ws(async |ws| {
+            let key = ws.key().clone();
+            ws.db
+                .create_credential(&key, name, username, password)
+                .await
+        })
+        .await
+    }
+
+    /// Importe une clé : `private_key` est le contenu OpenSSH, ou un chemin
+    /// de fichier (la clé publique est alors lue dans `<fichier>.pub`).
+    pub async fn import_key(&self, name: &str, private_key: &str, public_key: &str) -> Result<Id> {
+        let (private, public) = read_key_material(private_key, public_key)?;
+        let key_type = public
+            .split_whitespace()
+            .next()
+            .unwrap_or("inconnu")
+            .to_owned();
+        self.with_ws(async |ws| {
+            let key = ws.key().clone();
+            ws.db
+                .create_ssh_key(&key, name, &key_type, public.trim(), &private)
+                .await
+        })
+        .await
+    }
+
+    pub async fn delete_credential(&self, id: Id) -> Result<()> {
+        self.with_ws(async |ws| ws.db.delete_credential(id).await)
+            .await
+    }
+
+    pub async fn delete_key(&self, id: Id) -> Result<()> {
+        self.with_ws(async |ws| ws.db.delete_ssh_key(id).await)
+            .await
+    }
+
+    pub async fn settings(&self) -> Result<Settings> {
+        self.with_ws(async |ws| {
+            let c = &ws.config;
+            Ok(Settings {
+                tunnel_enabled: c.tunnel.enabled,
+                tunnel_address: c.tunnel.address.clone(),
+                peer_public_key: c.tunnel.peer_public_key.clone(),
+                endpoint: c.tunnel.endpoint.clone(),
+                allowed_ips: c.tunnel.allowed_ips.clone(),
+                keepalive: c.tunnel.keepalive,
+                private_key: String::new(),
+                has_private_key: c.tunnel.private_key.is_some(),
+                lock_after_minutes: c.vault.lock_after_minutes,
+            })
+        })
+        .await
+    }
+
+    pub async fn save_settings(&self, s: Settings) -> Result<()> {
+        self.with_ws(async |ws| {
+            let local = ws.local_key().clone();
+            let c = &mut ws.config;
+            c.tunnel.enabled = s.tunnel_enabled;
+            c.tunnel.address = s.tunnel_address.trim().into();
+            c.tunnel.peer_public_key = s.peer_public_key.trim().into();
+            c.tunnel.endpoint = s.endpoint.trim().into();
+            c.tunnel.allowed_ips = s.allowed_ips.trim().into();
+            c.tunnel.keepalive = s.keepalive;
+            if !s.private_key.trim().is_empty() {
+                c.set_wg_private_key(&local, s.private_key.trim())?;
+            }
+            c.vault.lock_after_minutes = s.lock_after_minutes;
+            if c.tunnel.enabled && c.tunnel.private_key.is_none() {
+                return Err(Error::Invalid(
+                    "tunnel activé sans clé privée WireGuard".into(),
+                ));
+            }
+            ws.save_config()
+        })
+        .await
+    }
+}
+
+/// Lit une clé privée (contenu ou chemin) et sa clé publique.
+fn read_key_material(
+    private_key: &str,
+    public_key: &str,
+) -> Result<(zeroize::Zeroizing<String>, String)> {
+    let trimmed = private_key.trim();
+    let (private, default_pub) = if trimmed.contains("PRIVATE KEY") {
+        (zeroize::Zeroizing::new(trimmed.to_owned()), None)
+    } else {
+        let path = expand_home(trimmed);
+        let text = std::fs::read_to_string(&path)?;
+        (
+            zeroize::Zeroizing::new(text),
+            Some(format!("{}.pub", path.display())),
+        )
+    };
+    if !private.contains("PRIVATE KEY") {
+        return Err(Error::Invalid("ce n'est pas une clé privée OpenSSH".into()));
+    }
+    let public = match (public_key.trim(), default_pub) {
+        (p, _) if p.starts_with("ssh-") || p.starts_with("ecdsa-") => p.to_owned(),
+        ("", Some(path)) => std::fs::read_to_string(path)?,
+        ("", None) => return Err(Error::Invalid("clé publique manquante".into())),
+        (p, _) => std::fs::read_to_string(expand_home(p))?,
+    };
+    Ok((private, public))
+}
+
+fn expand_home(p: &str) -> PathBuf {
+    match (
+        p.strip_prefix("~/"),
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")),
+    ) {
+        (Some(rest), Some(home)) => Path::new(&home).join(rest),
+        _ => PathBuf::from(p),
+    }
+}
