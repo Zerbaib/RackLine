@@ -13,7 +13,7 @@
 | Base MariaDB (schéma, migrations) | ✅ |
 | Arborescence de catégories | ✅ |
 | Client SSH intégré, vérification des empreintes | ⏳ |
-| CLI `rackline …` | ⏳ |
+| CLI `rackline …` | ✅ (sauf `connect`, `stats`, `tui`) |
 | Métriques sans agent (Linux, RouterOS, IOS, Proxmox) | ⏳ |
 | TUI | ⏳ |
 | Tunnel WireGuard intégré (optionnel) | ⏳ |
@@ -25,7 +25,45 @@ Workspace Cargo en Rust :
 
 | Crate | Rôle |
 |---|---|
-| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, tunnel, SSH, métriques |
+| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, agent, tunnel, SSH, métriques |
+| `crates/cli` (`rackline-cli`) | Binaires `rackline` et `rl` : CLI et TUI |
+
+## Démarrage rapide
+
+```sh
+cargo install --path crates/cli      # installe rackline et rl
+rackline init                        # accès MariaDB + mot de passe maître
+rackline unlock                      # déverrouille pour 15 min
+rackline cat add Homelab/Réseau
+rackline cred add admin-lan admin    # mot de passe demandé, chiffré
+rackline add rb5009 192.168.88.1 --cat Homelab/Réseau -t routeros --cred admin-lan
+rackline ls
+```
+
+## CLI
+
+| Commande | Rôle |
+|---|---|
+| `rackline init` | Configure MariaDB et crée le coffre (options `--db-host`, `--db-user`, `--db-name`…) |
+| `rackline unlock [--minutes N]` | Déverrouille le coffre pour les commandes suivantes |
+| `rackline lock` | Verrouille le coffre (les clés sont effacées) |
+| `rackline status` | État de la base, du tunnel et du coffre |
+| `rackline ls [catégorie] [-s texte]` | Liste les hôtes en arbre |
+| `rackline show <hôte>` | Fiche d'un hôte |
+| `rackline add <nom> <ip> [--cat C] [-p port] [-t type] [--cred I] [--key K] [--notes N]` | Ajoute un hôte |
+| `rackline edit <hôte> [--name …] [--address …] …` | Modifie un hôte |
+| `rackline mv <hôte> <catégorie>` | Déplace un hôte (`/` = racine) |
+| `rackline rm <hôte> [-y]` | Supprime un hôte |
+| `rackline cat add\|rename\|mv\|up\|down\|rm …` | Gère l'arborescence des catégories |
+| `rackline cred add\|ls\|passwd\|rm …` | Identifiants (utilisateur + mot de passe chiffré) |
+| `rackline key add\|ls\|rm …` | Clés SSH (partie privée chiffrée) |
+| `rackline tunnel on\|off\|set …` | Active, désactive ou règle WireGuard |
+
+Types d'hôtes : `linux` (Debian, Ubuntu, AlmaLinux…), `proxmox`, `routeros`, `ios`, `swos`. Un hôte peut être désigné par le début de son nom s'il n'y a pas d'ambiguïté (`rackline show rb`).
+
+Le mot de passe maître est demandé une fois par `rackline unlock`. Un petit agent (comme `ssh-agent`) garde ensuite les clés en mémoire, derrière une socket Unix lisible seulement par vous, jusqu'au délai d'inactivité ou à `rackline lock`.
+
+Pour l'automatisation, `RACKLINE_MASTER_PASSWORD`, `RACKLINE_DB_PASSWORD` et `RACKLINE_SECRET` évitent les invites. À réserver aux scripts : une variable d'environnement est moins protégée qu'une saisie.
 
 ## Configuration locale
 
