@@ -83,16 +83,6 @@ impl MasterKey {
         Ok(Self(key))
     }
 
-    /// Reconstruit une clé à partir de ses octets (agent de déverrouillage).
-    pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
-        Self(bytes)
-    }
-
-    /// Octets de la clé, à n'exposer qu'à l'agent local.
-    pub fn expose_bytes(&self) -> &[u8; KEY_LEN] {
-        &self.0
-    }
-
     fn cipher(&self) -> XChaCha20Poly1305 {
         XChaCha20Poly1305::new_from_slice(&self.0).expect("clé de 32 octets")
     }

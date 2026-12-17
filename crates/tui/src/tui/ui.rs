@@ -45,6 +45,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Mode::Form(form) => draw_form(f, form),
         Mode::Confirm { question, .. } => draw_confirm(f, question),
         Mode::Help => draw_help(f),
+        Mode::Vault { selected } => draw_vault(f, app, *selected),
         _ => {}
     }
 }
@@ -74,7 +75,10 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
         Span::styled("│ ", Style::default().fg(PANEL)),
         Span::styled("🔓 coffre ouvert ", Style::default().fg(WARN)),
         Span::styled("│ ", Style::default().fg(PANEL)),
-        Span::styled("/ rechercher  L verrouiller", Style::default().fg(MUTED)),
+        Span::styled(
+            "? aide  / rechercher  v coffre  S réglages  L verrouiller",
+            Style::default().fg(MUTED),
+        ),
     ]);
     f.render_widget(
         Paragraph::new(line).style(Style::default().bg(Color::Rgb(25, 30, 38))),
@@ -314,6 +318,62 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     }
 }
 
+/// Assistant du premier lancement, sur fond vide.
+pub fn draw_setup(f: &mut Frame, form: &super::app::Form) {
+    f.render_widget(
+        Block::default().style(Style::default().bg(Color::Rgb(18, 22, 28))),
+        f.area(),
+    );
+    draw_form(f, form);
+}
+
+fn draw_vault(f: &mut Frame, app: &App, selected: usize) {
+    use super::app::VaultEntry;
+    let area = centered(f.area(), 70, 18);
+    f.render_widget(Clear, area);
+    let [list_area, help] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)])
+        .areas(block("Coffre").inner(area));
+    f.render_widget(block("Coffre"), area);
+    let items: Vec<ListItem> = if app.vault_entries.is_empty() {
+        vec![ListItem::new(Span::styled(
+            "Coffre vide.",
+            Style::default().fg(MUTED),
+        ))]
+    } else {
+        app.vault_entries
+            .iter()
+            .map(|e| match e {
+                VaultEntry::Credential { name, username, .. } => ListItem::new(Line::from(vec![
+                    Span::styled("🔑 ", Style::default().fg(WARN)),
+                    Span::raw(format!("{name:<24}")),
+                    Span::styled(
+                        format!("utilisateur {username}   mot de passe ••••••"),
+                        Style::default().fg(MUTED),
+                    ),
+                ])),
+                VaultEntry::Key { name, key_type, .. } => ListItem::new(Line::from(vec![
+                    Span::styled("🗝  ", Style::default().fg(ACCENT)),
+                    Span::raw(format!("{name:<24}")),
+                    Span::styled(format!("clé {key_type}"), Style::default().fg(MUTED)),
+                ])),
+            })
+            .collect()
+    };
+    let mut state = ListState::default().with_selected(Some(selected));
+    f.render_stateful_widget(
+        List::new(items).highlight_style(Style::default().bg(Color::Rgb(40, 60, 80))),
+        list_area,
+        &mut state,
+    );
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "n nouvel identifiant   i importer une clé   d supprimer   Échap fermer",
+            Style::default().fg(MUTED),
+        )),
+        help,
+    );
+}
+
 fn draw_form(f: &mut Frame, form: &super::app::Form) {
     let h = form.fields.len() as u16 + 6;
     let area = centered(f.area(), 64, h);
@@ -333,7 +393,7 @@ fn draw_form(f: &mut Frame, form: &super::app::Form) {
         };
         lines.push(Line::from(vec![
             Span::styled(
-                format!("{} {:<12}", if focused { "›" } else { " " }, field.label),
+                format!("{} {:<14}", if focused { "›" } else { " " }, field.label),
                 Style::default().fg(if focused { ACCENT } else { MUTED }),
             ),
             Span::styled(
@@ -383,7 +443,7 @@ fn draw_confirm(f: &mut Frame, q: &str) {
 }
 
 fn draw_help(f: &mut Frame) {
-    let area = centered(f.area(), 58, 20);
+    let area = centered(f.area(), 58, 23);
     f.render_widget(Clear, area);
     let keys = [
         ("↑/↓ j/k", "se déplacer"),
@@ -395,8 +455,11 @@ fn draw_help(f: &mut Frame) {
         ("a", "ajouter un hôte"),
         ("c", "créer une catégorie"),
         ("e", "éditer l'hôte"),
-        ("r", "renommer la catégorie"),
+        ("r", "renommer / déplacer la catégorie"),
         ("d", "supprimer"),
+        ("[ / ]", "monter / descendre la catégorie"),
+        ("v", "coffre : identifiants et clés SSH"),
+        ("S", "réglages : tunnel WireGuard, verrouillage"),
         ("F5", "recharger depuis la base"),
         ("L", "verrouiller le coffre"),
         ("q", "quitter"),

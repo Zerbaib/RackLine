@@ -19,11 +19,11 @@ use crate::{Error, Result};
 
 /// Clés dérivées du mot de passe maître.
 #[derive(Debug, Clone)]
-pub struct Keys {
+struct Keys {
     /// Clé du coffre local (fichier de configuration).
-    pub local: MasterKey,
+    local: MasterKey,
     /// Clé du coffre de la base.
-    pub db: MasterKey,
+    db: MasterKey,
 }
 
 /// Espace de travail ouvert.
@@ -61,34 +61,14 @@ impl Workspace {
         })
     }
 
-    /// Se connecte avec des clés déjà dérivées (agent de déverrouillage).
-    pub async fn open_with_keys(config_path: &Path, keys: Keys) -> Result<Self> {
-        let config = Config::load(config_path)?;
-        let db = connect(&config, &keys.local).await?;
-        let meta = db
-            .vault_meta()
-            .await?
-            .ok_or_else(|| Error::Config("coffre absent de la base".into()))?;
-        // Vérifie que la clé correspond bien à ce coffre.
-        keys.db
-            .open(&meta.check, b"vault_meta")
-            .map_err(|_| Error::BadPassword)?;
-        Ok(Self {
-            config,
-            config_path: config_path.to_owned(),
-            db,
-            keys,
-        })
-    }
-
     /// Clé du coffre de la base.
     pub fn key(&self) -> &MasterKey {
         &self.keys.db
     }
 
-    /// Les deux clés (pour l'agent).
-    pub fn keys(&self) -> &Keys {
-        &self.keys
+    /// Clé du coffre local (mot de passe MariaDB, clé WireGuard).
+    pub fn local_key(&self) -> &MasterKey {
+        &self.keys.local
     }
 
     /// Enregistre la configuration locale.

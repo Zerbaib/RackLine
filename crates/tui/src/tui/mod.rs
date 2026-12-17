@@ -10,19 +10,17 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use rackline_core::Error;
+use rackline_core::config::Config;
 use rackline_core::workspace::Workspace;
-use rackline_core::{Error, agent};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{DefaultTerminal, Terminal};
 use zeroize::Zeroizing;
 
-use app::{App, Confirm, Field, Form, FormKind, Item, Mode, Tab};
+use app::{App, Confirm, Field, Form, FormKind, Item, Mode, Tab, VaultEntry};
 
 /// Lance la TUI.
 pub async fn run(path: &Path) -> Result<()> {
-    if !path.exists() {
-        anyhow::bail!("aucune configuration : lancez d'abord `rackline init`");
-    }
     let mut terminal = ratatui::init();
     let res = main_loop(&mut terminal, path).await;
     ratatui::restore();
@@ -30,10 +28,14 @@ pub async fn run(path: &Path) -> Result<()> {
 }
 
 async fn main_loop(terminal: &mut DefaultTerminal, path: &Path) -> Result<()> {
-    // Agent déjà déverrouillé : pas d'écran de verrouillage.
-    let mut ws = match agent::get_keys().await? {
-        Some(keys) => Workspace::open_with_keys(path, keys).await.ok(),
-        None => None,
+    // Premier lancement : assistant de configuration.
+    let mut ws = if path.exists() {
+        None
+    } else {
+        match setup_screen(terminal, path).await? {
+            Some(w) => Some(w),
+            None => return Ok(()),
+        }
     };
     loop {
         let w = match ws.take() {
@@ -67,7 +69,7 @@ async fn unlock_screen<B: ratatui::backend::Backend>(
         if k.kind != KeyEventKind::Press {
             continue;
         }
-        match k.code {
+        match normalize(k).code {
             KeyCode::Esc => return Ok(None),
             KeyCode::Enter => {
                 error = Some("Déverrouillage…".into());
@@ -84,6 +86,72 @@ async fn unlock_screen<B: ratatui::backend::Backend>(
             }
             KeyCode::Char(c) => pw.push(c),
             _ => {}
+        }
+    }
+}
+
+/// Assistant du premier lancement : accès MariaDB et mot de passe maître.
+async fn setup_screen<B: ratatui::backend::Backend>(
+    terminal: &mut Terminal<B>,
+    path: &Path,
+) -> Result<Option<Workspace>> {
+    let d = Config::default().database;
+    let mut form = Form {
+        kind: FormKind::Settings,
+        title: " Premier lancement : configuration ".into(),
+        fields: vec![
+            Field::text("Hôte MariaDB", d.host),
+            Field::text("Port", d.port.to_string()),
+            Field::text("Utilisateur", d.user),
+            Field::text("Base", d.name),
+            Field::secret("Mdp MariaDB"),
+            Field::secret("Mdp maître"),
+            Field::secret("Confirmation"),
+        ],
+        focus: 0,
+        error: None,
+    };
+    loop {
+        terminal.draw(|f| ui::draw_setup(f, &form))?;
+        let Event::Key(k) = event::read()? else {
+            continue;
+        };
+        if k.kind != KeyEventKind::Press {
+            continue;
+        }
+        match form_key(&mut form, normalize(k)) {
+            FormAction::Cancel => return Ok(None),
+            FormAction::Stay => {}
+            FormAction::Submit => {
+                let v = |i: usize| form.fields[i].value.clone();
+                if v(5).is_empty() || v(5) != v(6) {
+                    form.error = Some("les mots de passe maîtres sont vides ou différents".into());
+                    continue;
+                }
+                let Ok(port) = v(1).trim().parse::<u16>() else {
+                    form.error = Some("port invalide".into());
+                    continue;
+                };
+                let mut config = Config::default();
+                config.database.host = v(0).trim().into();
+                config.database.port = port;
+                config.database.user = v(2).trim().into();
+                config.database.name = v(3).trim().into();
+                let res: rackline_core::Result<Workspace> = async {
+                    let key = config.unlock_local(v(5).as_bytes())?;
+                    config.set_db_password(&key, &v(4))?;
+                    config.save(path)?;
+                    Workspace::open(path, &v(5)).await
+                }
+                .await;
+                match res {
+                    Ok(w) => return Ok(Some(w)),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(path);
+                        form.error = Some(e.to_string());
+                    }
+                }
+            }
         }
     }
 }
@@ -116,6 +184,7 @@ async fn run_app<B: ratatui::backend::Backend>(
 
 /// Traite une touche (rendu public pour les tests).
 pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
+    let k = normalize(k);
     let mode = std::mem::replace(&mut app.mode, Mode::Normal);
     app.mode = match mode {
         Mode::Normal => {
@@ -153,20 +222,54 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
         },
         Mode::Confirm { question, action } => match k.code {
             KeyCode::Char('o') | KeyCode::Char('y') => {
+                let back_to_vault =
+                    matches!(action, Confirm::DeleteCredential(_) | Confirm::DeleteKey(_));
                 let r = match action {
                     Confirm::DeleteHost(id) => app.ws.db.delete_host(id).await,
                     Confirm::DeleteCategory(id) => app.ws.db.delete_category(id).await,
+                    Confirm::DeleteCredential(id) => app.ws.db.delete_credential(id).await,
+                    Confirm::DeleteKey(id) => app.ws.db.delete_ssh_key(id).await,
                 };
                 app.status = match r {
                     Ok(()) => "Supprimé.".into(),
                     Err(e) => e.to_string(),
                 };
                 let _ = app.reload().await;
-                Mode::Normal
+                if back_to_vault {
+                    Mode::Vault { selected: 0 }
+                } else {
+                    Mode::Normal
+                }
             }
             KeyCode::Char('n') | KeyCode::Esc => Mode::Normal,
             _ => Mode::Confirm { question, action },
         },
+        Mode::Vault { selected } => {
+            let n = app.vault_entries.len();
+            match k.code {
+                KeyCode::Esc | KeyCode::Char('q') => Mode::Normal,
+                KeyCode::Down | KeyCode::Char('j') => Mode::Vault {
+                    selected: (selected + 1).min(n.saturating_sub(1)),
+                },
+                KeyCode::Up | KeyCode::Char('k') => Mode::Vault {
+                    selected: selected.saturating_sub(1),
+                },
+                KeyCode::Char('n') => Mode::Form(credential_form()),
+                KeyCode::Char('i') => Mode::Form(key_form()),
+                KeyCode::Char('d') | KeyCode::Delete => match app.vault_entries.get(selected) {
+                    Some(VaultEntry::Credential { id, name, .. }) => Mode::Confirm {
+                        question: format!("Supprimer l'identifiant {name} ?"),
+                        action: Confirm::DeleteCredential(*id),
+                    },
+                    Some(VaultEntry::Key { id, name, .. }) => Mode::Confirm {
+                        question: format!("Supprimer la clé {name} ?"),
+                        action: Confirm::DeleteKey(*id),
+                    },
+                    None => Mode::Vault { selected },
+                },
+                _ => Mode::Vault { selected },
+            }
+        }
         Mode::Form(mut form) => match form_key(&mut form, k) {
             FormAction::Cancel => Mode::Normal,
             FormAction::Stay => Mode::Form(form),
@@ -204,6 +307,8 @@ fn form_key(form: &mut Form, k: KeyEvent) -> FormAction {
         KeyCode::Backspace if field.choices.is_none() => {
             field.value.pop();
         }
+        KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => field.value.clear(),
+        KeyCode::Char(_) if k.modifiers.contains(KeyModifiers::CONTROL) => {}
         KeyCode::Char(c) if field.choices.is_none() => field.value.push(c),
         _ => {}
     }
@@ -223,9 +328,23 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
     match k.code {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
-        KeyCode::Char('L') => {
-            let _ = agent::lock().await;
-            app.locked = true;
+        KeyCode::Char('L') => app.locked = true,
+        KeyCode::Char('v') => app.mode = Mode::Vault { selected: 0 },
+        KeyCode::Char('S') => app.mode = Mode::Form(app.settings_form()),
+        KeyCode::Char('[') | KeyCode::Char(']') => {
+            if let Some(Item::Category { id, .. }) = app.selected_item().cloned() {
+                let delta = if k.code == KeyCode::Char('[') { -1 } else { 1 };
+                if app.ws.db.shift_category(id, delta).await.is_ok() {
+                    let _ = app.reload().await;
+                    if let Some(i) = app
+                        .items
+                        .iter()
+                        .position(|it| matches!(it, Item::Category { id: x, .. } if *x == id))
+                    {
+                        app.selected = i;
+                    }
+                }
+            }
         }
         KeyCode::Char('?') => app.mode = Mode::Help,
         KeyCode::Down | KeyCode::Char('j') => app.move_selection(1),
@@ -268,10 +387,24 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
         }
         KeyCode::Char('r') => {
             if let Some(Item::Category { id, name, .. }) = app.selected_item().cloned() {
+                let parent = app
+                    .tree
+                    .path_of(id)
+                    .and_then(|p| p.rsplit_once('/').map(|(a, _)| a.to_owned()))
+                    .unwrap_or_else(|| "/".into());
+                let own = app.tree.path_of(id).unwrap_or_default();
+                let choices: Vec<String> = app
+                    .category_paths()
+                    .into_iter()
+                    .filter(|p| p != &own && !p.starts_with(&format!("{own}/")))
+                    .collect();
                 app.mode = Mode::Form(Form {
-                    kind: FormKind::RenameCategory(id),
-                    title: " Renommer la catégorie ".into(),
-                    fields: vec![Field::text("Nom", name)],
+                    kind: FormKind::EditCategory(id),
+                    title: " Catégorie ".into(),
+                    fields: vec![
+                        Field::text("Nom", name),
+                        Field::choice("Parent", parent, choices),
+                    ],
                     focus: 0,
                     error: None,
                 });
@@ -308,5 +441,43 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
             app.active_tab -= 1;
         }
         _ => {}
+    }
+}
+
+fn credential_form() -> Form {
+    Form {
+        kind: FormKind::AddCredential,
+        title: " Nouvel identifiant ".into(),
+        fields: vec![
+            Field::text("Nom", ""),
+            Field::text("Utilisateur", ""),
+            Field::secret("Mot de passe"),
+        ],
+        focus: 0,
+        error: None,
+    }
+}
+
+fn key_form() -> Form {
+    Form {
+        kind: FormKind::ImportKey,
+        title: " Importer une clé SSH ".into(),
+        fields: vec![
+            Field::text("Nom", ""),
+            Field::text("Clé privée", "~/.ssh/id_ed25519"),
+            Field::text("Clé publique", ""),
+        ],
+        focus: 0,
+        error: None,
+    }
+}
+
+/// Certains terminaux envoient Ctrl+M / Ctrl+J au lieu d'Entrée.
+fn normalize(k: KeyEvent) -> KeyEvent {
+    match k.code {
+        KeyCode::Char('m') | KeyCode::Char('j') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+        }
+        _ => k,
     }
 }
