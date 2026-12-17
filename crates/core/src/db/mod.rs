@@ -44,6 +44,7 @@ impl Db {
             .charset("utf8mb4");
         let pool = MySqlPoolOptions::new()
             .max_connections(4)
+            .acquire_timeout(std::time::Duration::from_secs(10))
             .connect_with(opts)
             .await?;
         let db = Self { pool };
@@ -90,39 +91,9 @@ impl From<sqlx::Error> for Error {
     }
 }
 
-/// Outils de test : chaque test a sa propre base jetable.
-///
-/// Les tests MariaDB ne tournent que si `RACKLINE_TEST_DB_URL` est défini,
-/// par exemple `mysql://rackline:motdepasse@127.0.0.1:3306`. L'utilisateur
-/// doit pouvoir créer les bases `rackline_t_*`.
-#[cfg(test)]
-pub(crate) mod testing {
-    use super::*;
-
-    pub async fn test_db() -> Option<Db> {
-        let base = std::env::var("RACKLINE_TEST_DB_URL").ok()?;
-        let base = base.trim_end_matches('/');
-        let name = format!(
-            "rackline_t_{}",
-            hex::encode(crate::vault::random_bytes::<6>().unwrap())
-        );
-        let admin = MySqlPoolOptions::new()
-            .max_connections(1)
-            .connect(base)
-            .await
-            .unwrap();
-        sqlx::query(&format!("CREATE DATABASE `{name}`"))
-            .execute(&admin)
-            .await
-            .unwrap();
-        admin.close().await;
-        Some(Db::connect_url(&format!("{base}/{name}")).await.unwrap())
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::testing::test_db;
+    use crate::testing::test_db;
 
     #[tokio::test]
     async fn migrations_apply() {
@@ -133,5 +104,121 @@ mod tests {
             .unwrap();
         assert_eq!(n.0, 0);
         db.migrate().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use crate::Error;
+    use crate::model::NewHost;
+    use crate::testing::test_db;
+    use crate::vault::{KdfParams, VaultMeta};
+
+    #[tokio::test]
+    async fn error_paths() {
+        let Some(db) = test_db().await else { return };
+        // Catégories
+        assert!(matches!(db.category(999).await, Err(Error::NotFound(_))));
+        assert!(matches!(
+            db.create_category(None, "  ").await,
+            Err(Error::Invalid(_))
+        ));
+        let a = db.create_category(None, "A").await.unwrap();
+        assert!(matches!(
+            db.rename_category(a.id, "").await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            db.rename_category(999, "x").await,
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            db.move_category(a.id, Some(999)).await,
+            Err(Error::NotFound(_))
+        ));
+        let b = db.create_category(Some(a.id), "B").await.unwrap();
+        db.move_category(b.id, None).await.unwrap();
+        assert_eq!(db.category(b.id).await.unwrap().parent_id, None);
+        db.set_category_position(b.id, 7).await.unwrap();
+        assert_eq!(db.category(b.id).await.unwrap().position, 7);
+        assert!(matches!(
+            db.shift_category(999, 1).await,
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            db.delete_category(999).await,
+            Err(Error::NotFound(_))
+        ));
+
+        // Hôtes
+        let bad = |name: &str, addr: &str, port: u16| NewHost {
+            name: name.into(),
+            address: addr.into(),
+            port,
+            ..Default::default()
+        };
+        for h in [
+            bad("", "1.1.1.1", 22),
+            bad("x", " ", 22),
+            bad("x", "1.1.1.1", 0),
+        ] {
+            assert!(matches!(db.create_host(&h).await, Err(Error::Invalid(_))));
+        }
+        assert!(matches!(db.host(999).await, Err(Error::NotFound(_))));
+        assert!(matches!(
+            db.host_by_name("zzz").await,
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(db.delete_host(999).await, Err(Error::NotFound(_))));
+        let h = db.create_host(&bad("h", "1.1.1.1", 22)).await.unwrap();
+        db.move_host(h.id, Some(a.id)).await.unwrap();
+        assert_eq!(db.host(h.id).await.unwrap().category_id, Some(a.id));
+        db.trust_host_key(h.id, "ssh-ed25519", "SHA256:x")
+            .await
+            .unwrap();
+        assert_eq!(
+            db.known_hosts(h.id).await.unwrap()[0].fingerprint,
+            "SHA256:x"
+        );
+
+        // Secrets
+        let (_, key) = VaultMeta::create(b"pw", KdfParams::insecure_for_tests()).unwrap();
+        assert!(matches!(db.credential(999).await, Err(Error::NotFound(_))));
+        assert!(matches!(db.ssh_key(999).await, Err(Error::NotFound(_))));
+        let id = db
+            .create_wg_profile(&key, "p", "10.0.0.2/32", "k", "pub", "e:1", "0.0.0.0/0")
+            .await
+            .unwrap();
+        db.delete_wg_profile(id).await.unwrap();
+        assert!(db.wg_profiles().await.unwrap().is_empty());
+        let kid = db
+            .create_ssh_key(&key, "k", "t", "pub", "priv")
+            .await
+            .unwrap();
+        assert_eq!(db.ssh_key(kid).await.unwrap().name, "k");
+
+        // Erreurs sqlx
+        assert!(matches!(
+            Error::from(sqlx::Error::RowNotFound),
+            Error::NotFound(_)
+        ));
+        assert!(matches!(Error::from(sqlx::Error::PoolClosed), Error::Db(_)));
+        db.close().await;
+        assert!(db.hosts().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn connect_errors() {
+        let Some(base) = crate::testing::server_url() else {
+            return;
+        };
+        let p = crate::testing::parse_server_url(&base).unwrap();
+        let err = super::Db::connect(&p.host, p.port, &p.user, "mauvais-mot-de-passe", "x").await;
+        assert!(matches!(err, Err(Error::Db(_))));
+        assert!(
+            super::Db::connect_url("mysql://x@127.0.0.1:1/x")
+                .await
+                .is_err()
+        );
     }
 }
