@@ -8,6 +8,8 @@ use ratatui::widgets::{
     Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap,
 };
 
+use rackline_core::poste::{self, Snapshot};
+
 use super::app::{App, Item, Mode};
 
 pub const ACCENT: Color = Color::Rgb(94, 200, 230);
@@ -73,10 +75,21 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(OK),
         ),
         Span::styled("│ ", Style::default().fg(PANEL)),
+        Span::styled(
+            format!(
+                "⌂ {} ",
+                app.poste
+                    .as_ref()
+                    .map(Snapshot::summary)
+                    .unwrap_or_default()
+            ),
+            Style::default().fg(OK),
+        ),
+        Span::styled("│ ", Style::default().fg(PANEL)),
         Span::styled("🔓 coffre ouvert ", Style::default().fg(WARN)),
         Span::styled("│ ", Style::default().fg(PANEL)),
         Span::styled(
-            "? aide  / rechercher  v coffre  S réglages  L verrouiller",
+            "? aide  / rechercher  h ce poste  v coffre  S réglages  L verrouiller",
             Style::default().fg(MUTED),
         ),
     ]);
@@ -96,6 +109,25 @@ fn draw_tree(f: &mut Frame, app: &App, area: Rect) {
         .items
         .iter()
         .map(|it| match it {
+            Item::Poste => {
+                let mut spans = vec![Span::styled(
+                    format!(
+                        "⌂ Ce poste — {}",
+                        app.poste
+                            .as_ref()
+                            .map(|p| p.hostname.as_str())
+                            .unwrap_or("")
+                    ),
+                    Style::default().fg(ACCENT).bold(),
+                )];
+                if let Some(p) = &app.poste {
+                    spans.push(Span::styled(
+                        format!("  CPU {:.0} %  RAM {:.0} %", p.cpu, p.mem_percent()),
+                        Style::default().fg(MUTED),
+                    ));
+                }
+                ListItem::new(Line::from(spans))
+            }
             Item::Category {
                 name,
                 depth,
@@ -117,6 +149,10 @@ fn draw_tree(f: &mut Frame, app: &App, area: Rect) {
                 Span::raw(host.name.clone()),
                 Span::styled(format!("  {}", host.address), Style::default().fg(MUTED)),
             ])),
+            Item::Header { label } if label.is_empty() => ListItem::new(Line::from(Span::styled(
+                "─".repeat(area.width.saturating_sub(4) as usize),
+                Style::default().fg(PANEL),
+            ))),
             Item::Header { label } => ListItem::new(Line::from(Span::styled(
                 label.clone(),
                 Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
@@ -154,6 +190,13 @@ fn draw_right(f: &mut Frame, app: &App, area: Rect) {
     );
 
     match app.selected_item() {
+        Some(Item::Poste) => match &app.poste {
+            Some(p) => draw_poste(f, app, p, content),
+            None => f.render_widget(
+                Paragraph::new("Relevé en cours…").block(block("Ce poste")),
+                content,
+            ),
+        },
         Some(Item::Host { host, .. }) => {
             let [card, stats] =
                 Layout::vertical([Constraint::Length(11), Constraint::Min(4)]).areas(content);
@@ -245,7 +288,18 @@ fn draw_right(f: &mut Frame, app: &App, area: Rect) {
 
 /// Jauge texte `CPU  ████████░░░░  42 %`.
 pub fn gauge_line(label: &str, pct: Option<f64>, width: u16) -> Line<'static> {
+    gauge_text(label, pct, width, pct.map(|p| format!(" {p:>5.1} %")))
+}
+
+/// Jauge avec un texte libre à droite (`13,1 / 32 Go`).
+pub fn gauge_text(
+    label: &str,
+    pct: Option<f64>,
+    width: u16,
+    text: Option<String>,
+) -> Line<'static> {
     let bar_w = (width as usize).saturating_sub(24).clamp(10, 50);
+    let label = short_label(label, 8);
     match pct {
         Some(p) => {
             let filled = ((p / 100.0) * bar_w as f64).round() as usize;
@@ -263,7 +317,7 @@ pub fn gauge_line(label: &str, pct: Option<f64>, width: u16) -> Line<'static> {
                     "░".repeat(bar_w - filled.min(bar_w)),
                     Style::default().fg(PANEL),
                 ),
-                Span::raw(format!(" {p:>5.1} %")),
+                Span::raw(text.unwrap_or_default()),
             ])
         }
         None => Line::from(vec![
@@ -272,6 +326,168 @@ pub fn gauge_line(label: &str, pct: Option<f64>, width: u16) -> Line<'static> {
             Span::styled("     —", Style::default().fg(MUTED)),
         ]),
     }
+}
+
+/// Libellé coupé à `max` caractères (`/opt/clau…`), pour garder les
+/// jauges alignées.
+pub fn short_label(label: &str, max: usize) -> String {
+    if label.chars().count() <= max {
+        label.to_owned()
+    } else {
+        let mut s: String = label.chars().take(max - 1).collect();
+        s.push('…');
+        s
+    }
+}
+
+/// Barres verticales d'une ligne : `▁▃█▂`, chaque valeur sur `max`.
+pub fn spark(values: impl IntoIterator<Item = f64>, max: f64) -> String {
+    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    values
+        .into_iter()
+        .map(|v| {
+            let r = if max > 0.0 {
+                (v / max).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            BARS[(r * 7.0).round() as usize]
+        })
+        .collect()
+}
+
+/// Panneau « Ce poste » : système, ressources, réseau et capteurs.
+fn draw_poste(f: &mut Frame, app: &App, p: &Snapshot, area: Rect) {
+    let res_h = 2 + 4 + p.disks.len() as u16;
+    let [info, res, bottom] = Layout::vertical([
+        Constraint::Length(6),
+        Constraint::Length(res_h),
+        Constraint::Min(4),
+    ])
+    .areas(area);
+    let row = |k: &str, v: String| {
+        Line::from(vec![
+            Span::styled(format!("{k:<10}"), Style::default().fg(MUTED)),
+            Span::raw(v),
+        ])
+    };
+    let info_lines = vec![
+        row("Système", format!("{} · noyau {}", p.os, p.kernel)),
+        row(
+            "CPU",
+            format!(
+                "{} · {} cœurs / {} threads",
+                p.cpu_model, p.cores, p.threads
+            ),
+        ),
+        row("Uptime", poste::fmt_uptime(p.uptime)),
+        row(
+            "Charge",
+            p.load
+                .map(|l| format!("{}  (1, 5, 15 min)", poste::fmt_load(l)))
+                .unwrap_or_else(|| "—".into()),
+        ),
+    ];
+    f.render_widget(
+        Paragraph::new(info_lines).block(block(&format!(
+            "⌂ {} — machine qui héberge Rackline",
+            p.hostname
+        ))),
+        info,
+    );
+
+    let w = res.width;
+    let mut lines = vec![
+        gauge_line("CPU", Some(f64::from(p.cpu)), w),
+        Line::from(vec![
+            Span::raw(" ".repeat(8)),
+            Span::styled(
+                spark(p.cpu_threads.iter().map(|c| f64::from(*c)), 100.0),
+                Style::default().fg(ACCENT),
+            ),
+            Span::styled("  par thread", Style::default().fg(MUTED)),
+        ]),
+        gauge_text(
+            "RAM",
+            Some(p.mem_percent()),
+            w,
+            Some(format!(
+                " {} / {}",
+                poste::fmt_bytes(p.mem_used),
+                poste::fmt_bytes(p.mem_total)
+            )),
+        ),
+        gauge_text(
+            "Swap",
+            Some(poste::percent(p.swap_used, p.swap_total)),
+            w,
+            Some(format!(
+                " {} / {}",
+                poste::fmt_bytes(p.swap_used),
+                poste::fmt_bytes(p.swap_total)
+            )),
+        ),
+    ];
+    for d in &p.disks {
+        lines.push(gauge_text(
+            &d.mount,
+            Some(poste::percent(d.used, d.total)),
+            w,
+            Some(format!(
+                " {} / {}",
+                poste::fmt_bytes(d.used),
+                poste::fmt_bytes(d.total)
+            )),
+        ));
+    }
+    f.render_widget(Paragraph::new(lines).block(block("Ressources")), res);
+
+    let [net, sensors] =
+        Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(bottom);
+    let mut net_lines: Vec<Line> = p
+        .net
+        .iter()
+        .map(|n| {
+            Line::from(vec![
+                Span::raw(format!("{:<10}", n.name)),
+                Span::styled(
+                    format!("↓ {:<12}", poste::fmt_rate(n.rx)),
+                    Style::default().fg(OK),
+                ),
+                Span::styled(
+                    format!("↑ {}", poste::fmt_rate(n.tx)),
+                    Style::default().fg(ACCENT),
+                ),
+            ])
+        })
+        .collect();
+    let max = app.rx_history.iter().copied().max().unwrap_or(0) as f64;
+    net_lines.push(Line::raw(""));
+    net_lines.push(Line::from(vec![
+        Span::styled("↓ ", Style::default().fg(MUTED)),
+        Span::styled(
+            spark(app.rx_history.iter().map(|v| *v as f64), max),
+            Style::default().fg(OK),
+        ),
+        Span::styled("  60 s", Style::default().fg(MUTED)),
+    ]));
+    f.render_widget(Paragraph::new(net_lines).block(block("Réseau")), net);
+
+    let mut s_lines: Vec<Line> = p
+        .sensors
+        .iter()
+        .map(|s| row(&s.label, s.value.clone()))
+        .collect();
+    if let Some(wt) = p.power_watts {
+        s_lines.push(row("Conso", format!("{wt:.0} W (RAPL)")));
+    }
+    if s_lines.is_empty() {
+        s_lines.push(Line::from(Span::styled(
+            "Aucun capteur lisible (machine virtuelle ?)",
+            Style::default().fg(MUTED),
+        )));
+    }
+    f.render_widget(Paragraph::new(s_lines).block(block("Capteurs")), sensors);
 }
 
 fn draw_bottom(f: &mut Frame, app: &App, area: Rect) {
@@ -288,14 +504,18 @@ fn draw_bottom(f: &mut Frame, app: &App, area: Rect) {
             ),
             Span::styled(
                 format!(
-                    "│ {} hôte(s) │ {} session(s) │ ↵ connecter  t onglet  / chercher  a ajouter  c catégorie  e éditer  L verrouiller  q quitter",
+                    "│ {} hôte(s) │ {} session(s) │ ⌂ {} │ ↵ connecter  t onglet  / chercher  a ajouter  c catégorie  e éditer  L verrouiller  q quitter",
                     app.tree
                         .roots
                         .iter()
                         .map(|r| rackline_core::tree::Tree::all_hosts(r).len())
                         .sum::<usize>()
                         + app.tree.uncategorized.len(),
-                    app.tabs.len() - 1
+                    app.tabs.len() - 1,
+                    app.poste
+                        .as_ref()
+                        .map(|p| format!("CPU {:.0} % RAM {:.0} %", p.cpu, p.mem_percent()))
+                        .unwrap_or_default()
                 ),
                 Style::default().fg(MUTED),
             ),
