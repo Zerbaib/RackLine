@@ -44,6 +44,15 @@ Chaque ligne suit le format `X) partie - description;` :
 +) tui - coffre : identifiants (mot de passe chiffré) et import de clés SSH;
 +) tui - réglages : tunnel WireGuard activable, profil, délai de verrouillage;
 +) tui - aide des raccourcis (?);
++) gui - application Tauri 2 `rackline-gui`, mêmes données que la TUI;
++) gui - premier lancement et écran de verrouillage, verrouillage manuel (Ctrl+L) et après inactivité;
++) gui - arbre des hôtes avec glisser-déposer, fiche de l'hôte, recherche (Ctrl+K);
++) gui - onglets de terminal xterm.js et vue divisée;
++) gui - fenêtres hôte, catégorie, coffre (identifiants, import de clé par fichier ou contenu) et réglages;
+~) core - message « coffre verrouillé » sans référence à l'ancienne CLI;
++) tests - logique de la GUI testée sans fenêtre;
++) ci - installation de WebKitGTK pour compiler la GUI;
++) readme - section GUI et captures;
 -) cli - sous-commandes retirées : seules la TUI et la GUI sont gardées;
 -) agent - agent de déverrouillage retiré avec la CLI;
 ~) base - délai de connexion à MariaDB limité à 10 s;
