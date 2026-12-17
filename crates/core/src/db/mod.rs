@@ -6,7 +6,12 @@
 
 mod categories;
 mod hosts;
+mod known_hosts;
+mod secrets;
 mod vault_meta;
+
+pub use known_hosts::HostKeyStatus;
+pub use secrets::{AAD_CREDENTIAL, AAD_SSH_KEY, AAD_WG_KEY};
 
 use sqlx::mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions};
 
