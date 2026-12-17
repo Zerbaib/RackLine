@@ -84,8 +84,8 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::HostKeyStatus;
-    use crate::db::testing::test_db;
     use crate::model::NewHost;
+    use crate::testing::test_db;
 
     #[tokio::test]
     async fn tofu_flow() {

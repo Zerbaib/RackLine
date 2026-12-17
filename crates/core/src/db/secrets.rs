@@ -274,7 +274,7 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
-    use crate::db::testing::test_db;
+    use crate::testing::test_db;
     use crate::vault::{KdfParams, VaultMeta};
 
     #[tokio::test]

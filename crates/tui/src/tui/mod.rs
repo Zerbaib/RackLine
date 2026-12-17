@@ -6,6 +6,9 @@
 mod app;
 mod ui;
 
+#[cfg(test)]
+mod tests;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -13,26 +16,53 @@ use anyhow::Result;
 use rackline_core::Error;
 use rackline_core::config::Config;
 use rackline_core::workspace::Workspace;
+use ratatui::Terminal;
+use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::{DefaultTerminal, Terminal};
 use zeroize::Zeroizing;
 
 use app::{App, Confirm, Field, Form, FormKind, Item, Mode, Tab, VaultEntry};
 
+/// Source d'événements clavier : le vrai terminal, ou un script en test.
+pub trait Events {
+    /// Prochain événement, ou `None` si rien n'arrive avant `timeout`.
+    fn next(&mut self, timeout: Duration) -> Result<Option<Event>>;
+}
+
+/// Événements du terminal (crossterm).
+struct TerminalEvents;
+
+impl Events for TerminalEvents {
+    fn next(&mut self, timeout: Duration) -> Result<Option<Event>> {
+        Ok(if event::poll(timeout)? {
+            Some(event::read()?)
+        } else {
+            None
+        })
+    }
+}
+
+/// Attente sans délai pour les écrans de saisie.
+const FOREVER: Duration = Duration::from_secs(3600);
+
 /// Lance la TUI.
 pub async fn run(path: &Path) -> Result<()> {
     let mut terminal = ratatui::init();
-    let res = main_loop(&mut terminal, path).await;
+    let res = main_loop(&mut terminal, path, &mut TerminalEvents).await;
     ratatui::restore();
     res
 }
 
-async fn main_loop(terminal: &mut DefaultTerminal, path: &Path) -> Result<()> {
+async fn main_loop<B: Backend>(
+    terminal: &mut Terminal<B>,
+    path: &Path,
+    events: &mut impl Events,
+) -> Result<()> {
     // Premier lancement : assistant de configuration.
     let mut ws = if path.exists() {
         None
     } else {
-        match setup_screen(terminal, path).await? {
+        match setup_screen(terminal, path, events).await? {
             Some(w) => Some(w),
             None => return Ok(()),
         }
@@ -40,13 +70,13 @@ async fn main_loop(terminal: &mut DefaultTerminal, path: &Path) -> Result<()> {
     loop {
         let w = match ws.take() {
             Some(w) => w,
-            None => match unlock_screen(terminal, path).await? {
+            None => match unlock_screen(terminal, path, events).await? {
                 Some(w) => w,
                 None => return Ok(()),
             },
         };
         let mut app = App::new(w).await?;
-        run_app(terminal, &mut app).await?;
+        run_app(terminal, &mut app, events).await?;
         if app.quit {
             return Ok(());
         }
@@ -55,15 +85,16 @@ async fn main_loop(terminal: &mut DefaultTerminal, path: &Path) -> Result<()> {
     }
 }
 
-async fn unlock_screen<B: ratatui::backend::Backend>(
+async fn unlock_screen<B: Backend>(
     terminal: &mut Terminal<B>,
     path: &Path,
+    events: &mut impl Events,
 ) -> Result<Option<Workspace>> {
     let mut pw = Zeroizing::new(String::new());
     let mut error: Option<String> = None;
     loop {
         terminal.draw(|f| ui::draw_lock(f, pw.chars().count(), error.as_deref()))?;
-        let Event::Key(k) = event::read()? else {
+        let Some(Event::Key(k)) = events.next(FOREVER)? else {
             continue;
         };
         if k.kind != KeyEventKind::Press {
@@ -91,9 +122,10 @@ async fn unlock_screen<B: ratatui::backend::Backend>(
 }
 
 /// Assistant du premier lancement : accès MariaDB et mot de passe maître.
-async fn setup_screen<B: ratatui::backend::Backend>(
+async fn setup_screen<B: Backend>(
     terminal: &mut Terminal<B>,
     path: &Path,
+    events: &mut impl Events,
 ) -> Result<Option<Workspace>> {
     let d = Config::default().database;
     let mut form = Form {
@@ -113,7 +145,7 @@ async fn setup_screen<B: ratatui::backend::Backend>(
     };
     loop {
         terminal.draw(|f| ui::draw_setup(f, &form))?;
-        let Event::Key(k) = event::read()? else {
+        let Some(Event::Key(k)) = events.next(FOREVER)? else {
             continue;
         };
         if k.kind != KeyEventKind::Press {
@@ -156,9 +188,10 @@ async fn setup_screen<B: ratatui::backend::Backend>(
     }
 }
 
-async fn run_app<B: ratatui::backend::Backend>(
+async fn run_app<B: Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
+    events: &mut impl Events,
 ) -> Result<()> {
     let lock_after = match app.ws.config.vault.lock_after_minutes {
         0 => None,
@@ -166,17 +199,17 @@ async fn run_app<B: ratatui::backend::Backend>(
     };
     while !app.quit && !app.locked {
         terminal.draw(|f| ui::draw(f, app))?;
-        if !event::poll(Duration::from_millis(250))? {
-            if lock_after.is_some_and(|d| app.last_activity.elapsed() >= d) {
-                app.locked = true;
+        match events.next(Duration::from_millis(250))? {
+            None => {
+                if lock_after.is_some_and(|d| app.last_activity.elapsed() >= d) {
+                    app.locked = true;
+                }
             }
-            continue;
-        }
-        if let Event::Key(k) = event::read()? {
-            if k.kind == KeyEventKind::Press {
+            Some(Event::Key(k)) if k.kind == KeyEventKind::Press => {
                 app.last_activity = Instant::now();
                 handle_key(app, k).await;
             }
+            Some(_) => {}
         }
     }
     Ok(())

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::config::Config;
 use crate::db::Db;
 use crate::tree::Tree;
-use crate::vault::{KdfParams, MasterKey, VaultMeta};
+use crate::vault::{MasterKey, VaultMeta};
 use crate::{Error, Result};
 
 /// Clés dérivées du mot de passe maître.
@@ -48,7 +48,14 @@ impl Workspace {
         let db_key = match db.vault_meta().await? {
             Some(meta) => meta.unlock(password.as_bytes())?,
             None => {
-                let (meta, key) = VaultMeta::create(password.as_bytes(), KdfParams::default())?;
+                // Mêmes paramètres Argon2 que le coffre local.
+                let params = config
+                    .vault
+                    .local
+                    .as_ref()
+                    .map(|m| m.params)
+                    .unwrap_or_default();
+                let (meta, key) = VaultMeta::create(password.as_bytes(), params)?;
                 db.save_vault_meta(&meta).await?;
                 key
             }
@@ -120,4 +127,64 @@ async fn connect(config: &Config, local: &MasterKey) -> Result<Db> {
     let d = &config.database;
     let password = config.db_password(local)?;
     Db::connect(&d.host, d.port, &d.user, &password, &d.name).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::NewHost;
+    use crate::testing;
+
+    #[tokio::test]
+    async fn open_find_and_errors() {
+        let dir = testing::temp_dir("ws");
+        let Some(path) = testing::test_config(&dir, "maitre").await else {
+            return;
+        };
+        let ws = Workspace::open(&path, "maitre").await.unwrap();
+        // Le coffre de la base a été créé et se rouvre.
+        assert!(ws.db.vault_meta().await.unwrap().is_some());
+        assert!(matches!(
+            Workspace::open(&path, "faux").await,
+            Err(Error::BadPassword)
+        ));
+        let ws2 = Workspace::open(&path, "maitre").await.unwrap();
+        assert_eq!(ws.key().expose_for_tests(), ws2.key().expose_for_tests());
+        assert_ne!(
+            ws.key().expose_for_tests(),
+            ws.local_key().expose_for_tests()
+        );
+
+        for (name, addr) in [
+            ("pve1", "10.0.0.1"),
+            ("pve2", "10.0.0.2"),
+            ("rb5009", "10.0.0.3"),
+        ] {
+            ws.db
+                .create_host(&NewHost {
+                    name: name.into(),
+                    address: addr.into(),
+                    port: 22,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+        }
+        assert_eq!(ws.find_host("rb").await.unwrap().name, "rb5009");
+        assert_eq!(ws.find_host("PVE1").await.unwrap().name, "pve1");
+        assert!(matches!(ws.find_host("pve").await, Err(Error::Invalid(_))));
+        assert!(matches!(ws.find_host("zzz").await, Err(Error::NotFound(_))));
+        assert_eq!(ws.tree().await.unwrap().uncategorized.len(), 3);
+        ws.save_config().unwrap();
+
+        // Tunnel activé : refusé tant qu'il n'est pas disponible.
+        let mut c = Config::load(&path).unwrap();
+        c.tunnel.enabled = true;
+        c.save(&path).unwrap();
+        assert!(matches!(
+            Workspace::open(&path, "maitre").await,
+            Err(Error::Config(_))
+        ));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
