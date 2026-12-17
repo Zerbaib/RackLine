@@ -30,6 +30,10 @@ Chaque ligne suit le format `X) partie - description;` :
 +) base - hôtes : création, modification, déplacement, suppression, recherche par nom;
 +) base - identifiants, clés SSH et profils WireGuard chiffrés avant l'écriture;
 +) base - empreintes d'hôtes SSH avec détection d'un changement de clé;
++) arborescence - arbre des catégories et des hôtes, hôtes sans catégorie à part;
++) arborescence - chemins de catégories « Homelab/Réseau », insensibles à la casse;
++) arborescence - filtre de recherche sur le nom, l'adresse, le type et les notes, en gardant les catégories parentes;
++) arborescence - réordonner une catégorie parmi ses sœurs;
 +) ci - fmt, clippy et tests à chaque push;
 +) ci - job « Build et tests » avec une MariaDB de test, requis pour merger vers main;
 +) readme - présentation, architecture et configuration;
