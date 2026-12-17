@@ -9,6 +9,7 @@ pub mod db;
 pub mod error;
 pub mod model;
 pub mod poste;
+pub mod ssh;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tree;
