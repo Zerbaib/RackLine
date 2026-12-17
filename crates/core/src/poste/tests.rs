@@ -93,6 +93,9 @@ fn capteurs() {
     assert!(temperature_sensors(&[]).is_empty());
 }
 
+/// Sous Windows, « : » est interdit dans un nom de dossier : pas de faux
+/// `/sys` avec RAPL (de toute façon lu seulement sous Linux).
+#[cfg(unix)]
 #[test]
 fn ventilateurs_et_rapl() {
     let root = crate::testing::temp_dir("sys");
@@ -133,6 +136,18 @@ fn formats() {
     assert_eq!(percent(1, 0), 0.0);
 }
 
+#[test]
+fn releve_windows_ou_sans_sys() {
+    let root = crate::testing::temp_dir("sys-vide");
+    let mut m = Monitor::with_paths(&root, root.join("absent"));
+    let s = m.refresh();
+    assert!(!s.os.is_empty());
+    assert_eq!(s.power_watts, None);
+    assert!(s.threads >= 1 && s.mem_total > 0);
+    assert_eq!(rapl_watts(0, 76_000_000, 2.0), Some(38.0));
+}
+
+#[cfg(unix)]
 #[test]
 fn releve_reel() {
     let root = crate::testing::temp_dir("sys-reel");
