@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::vault::{KdfParams, MasterKey, Sealed, VaultMeta};
 use crate::{Error, Result};
 
 /// Configuration locale complète.
@@ -31,6 +32,9 @@ pub struct DatabaseConfig {
     pub port: u16,
     pub user: String,
     pub name: String,
+    /// Mot de passe MariaDB chiffré avec la clé maître locale.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<Sealed>,
 }
 
 impl Default for DatabaseConfig {
@@ -40,6 +44,7 @@ impl Default for DatabaseConfig {
             port: 3306,
             user: "rackline".into(),
             name: "rackline".into(),
+            password: None,
         }
     }
 }
@@ -63,6 +68,9 @@ pub struct TunnelConfig {
     pub allowed_ips: String,
     /// Keepalive en secondes (0 = désactivé).
     pub keepalive: u16,
+    /// Clé privée WireGuard chiffrée avec la clé maître locale.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<Sealed>,
 }
 
 impl Default for TunnelConfig {
@@ -74,6 +82,7 @@ impl Default for TunnelConfig {
             endpoint: String::new(),
             allowed_ips: "0.0.0.0/0".into(),
             keepalive: 25,
+            private_key: None,
         }
     }
 }
@@ -85,15 +94,25 @@ pub struct VaultConfig {
     /// Verrouillage automatique après ce nombre de minutes d'inactivité
     /// (0 = jamais).
     pub lock_after_minutes: u32,
+    /// Sel et valeur de vérification du coffre local, qui protège le mot
+    /// de passe MariaDB et la clé WireGuard avant l'accès à la base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<VaultMeta>,
 }
 
 impl Default for VaultConfig {
     fn default() -> Self {
         Self {
             lock_after_minutes: 15,
+            local: None,
         }
     }
 }
+
+/// AAD du mot de passe MariaDB dans le fichier local.
+const AAD_DB_PASSWORD: &[u8] = b"config:database.password";
+/// AAD de la clé privée WireGuard dans le fichier local.
+const AAD_WG_KEY: &[u8] = b"config:tunnel.private_key";
 
 impl Config {
     /// Chemin du fichier de configuration.
@@ -129,6 +148,56 @@ impl Config {
         }
         let text = toml::to_string_pretty(self).map_err(|e| Error::Config(e.to_string()))?;
         write_private(path, text.as_bytes())
+    }
+}
+
+impl Config {
+    /// Ouvre le coffre local avec le mot de passe maître ; le crée s'il
+    /// n'existe pas encore (premier lancement).
+    pub fn unlock_local(&mut self, password: &[u8]) -> Result<MasterKey> {
+        self.unlock_local_with(password, KdfParams::default())
+    }
+
+    /// Comme [`Config::unlock_local`], avec des paramètres Argon2 choisis.
+    pub fn unlock_local_with(&mut self, password: &[u8], params: KdfParams) -> Result<MasterKey> {
+        match &self.vault.local {
+            Some(meta) => meta.unlock(password),
+            None => {
+                let (meta, key) = VaultMeta::create(password, params)?;
+                self.vault.local = Some(meta);
+                Ok(key)
+            }
+        }
+    }
+
+    /// Enregistre le mot de passe MariaDB (chiffré).
+    pub fn set_db_password(&mut self, key: &MasterKey, password: &str) -> Result<()> {
+        self.database.password = Some(key.seal_str(password, AAD_DB_PASSWORD)?);
+        Ok(())
+    }
+
+    /// Mot de passe MariaDB en clair (vide s'il n'y en a pas).
+    pub fn db_password(&self, key: &MasterKey) -> Result<zeroize::Zeroizing<String>> {
+        match &self.database.password {
+            Some(s) => key.open_str(s, AAD_DB_PASSWORD),
+            None => Ok(zeroize::Zeroizing::new(String::new())),
+        }
+    }
+
+    /// Enregistre la clé privée WireGuard (base64, chiffrée).
+    pub fn set_wg_private_key(&mut self, key: &MasterKey, private_key: &str) -> Result<()> {
+        self.tunnel.private_key = Some(key.seal_str(private_key, AAD_WG_KEY)?);
+        Ok(())
+    }
+
+    /// Clé privée WireGuard en clair (base64).
+    pub fn wg_private_key(&self, key: &MasterKey) -> Result<zeroize::Zeroizing<String>> {
+        let sealed = self
+            .tunnel
+            .private_key
+            .as_ref()
+            .ok_or_else(|| Error::Config("tunnel activé sans clé privée".into()))?;
+        key.open_str(sealed, AAD_WG_KEY)
     }
 }
 
@@ -175,5 +244,26 @@ mod tests {
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), c);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn local_secrets_are_sealed() {
+        let mut c = Config::default();
+        let key = c
+            .unlock_local_with(b"maitre", KdfParams::insecure_for_tests())
+            .unwrap();
+        c.set_db_password(&key, "db-secret").unwrap();
+        c.set_wg_private_key(&key, "wg-secret").unwrap();
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(!text.contains("db-secret") && !text.contains("wg-secret"));
+
+        let mut back = Config::from_toml(&text).unwrap();
+        let key = back.unlock_local(b"maitre").unwrap();
+        assert_eq!(back.db_password(&key).unwrap().as_str(), "db-secret");
+        assert_eq!(back.wg_private_key(&key).unwrap().as_str(), "wg-secret");
+        assert!(matches!(
+            back.unlock_local(b"faux"),
+            Err(Error::BadPassword)
+        ));
     }
 }
