@@ -53,6 +53,13 @@ Chaque ligne suit le format `X) partie - description;` :
 +) tests - logique de la GUI testée sans fenêtre;
 +) ci - installation de WebKitGTK pour compiler la GUI;
 +) readme - section GUI et captures;
++) poste - métriques de la machine qui fait tourner Rackline, sous Linux et Windows (sysinfo);
++) poste - système via /etc/os-release, noyau, CPU, uptime, charge moyenne;
++) poste - CPU global et par thread, RAM, swap, disques (pseudo-systèmes de fichiers ignorés);
++) poste - débits réseau par interface, températures CPU/NVMe/GPU, ventilateurs et conso RAPL (Linux);
++) tui - « Ce poste » en tête de l'arbre (touche h), résumé dans les barres du haut et du bas;
++) gui - carte « Ce poste », résumé dans la barre du haut et panneau détaillé, rafraîchis toutes les 2 s;
++) ci - job Windows : build complet, tests du core et de la TUI;
 -) cli - sous-commandes retirées : seules la TUI et la GUI sont gardées;
 -) agent - agent de déverrouillage retiré avec la CLI;
 ~) base - délai de connexion à MariaDB limité à 10 s;

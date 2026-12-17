@@ -1,7 +1,9 @@
 //! État de la TUI.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
+
+use rackline_core::poste::{Monitor, Snapshot};
 
 use rackline_core::model::{Host, HostKind, Id, NewHost};
 use rackline_core::tree::{Row, Tree};
@@ -10,6 +12,8 @@ use rackline_core::workspace::Workspace;
 /// Ligne affichée dans l'arbre.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
+    /// « Ce poste » : la machine qui fait tourner Rackline.
+    Poste,
     Category {
         id: Id,
         name: String,
@@ -161,6 +165,12 @@ pub struct App {
     pub keys: HashMap<Id, String>,
     /// Entrées de la vue « Coffre ».
     pub vault_entries: Vec<VaultEntry>,
+    /// Métriques de ce poste.
+    pub monitor: Monitor,
+    pub poste: Option<Snapshot>,
+    pub poste_at: Instant,
+    /// Débit descendant total des 30 derniers relevés (sparkline).
+    pub rx_history: VecDeque<u64>,
 }
 
 impl App {
@@ -185,10 +195,27 @@ impl App {
             creds: HashMap::new(),
             keys: HashMap::new(),
             vault_entries: Vec::new(),
+            monitor: Monitor::new(),
+            poste: None,
+            poste_at: Instant::now(),
+            rx_history: VecDeque::new(),
         };
+        app.refresh_poste();
         app.reload().await?;
         app.select_first_host();
         Ok(app)
+    }
+
+    /// Nouveau relevé des métriques de ce poste.
+    pub fn refresh_poste(&mut self) {
+        let snap = self.monitor.refresh();
+        if self.rx_history.len() >= 30 {
+            self.rx_history.pop_front();
+        }
+        self.rx_history
+            .push_back(snap.net.iter().map(|n| n.rx).sum());
+        self.poste = Some(snap);
+        self.poste_at = Instant::now();
     }
 
     /// Recharge l'arbre depuis la base.
@@ -232,7 +259,7 @@ impl App {
     pub fn rebuild(&mut self) {
         let tree = self.tree.filter(&self.search);
         let searching = !self.search.trim().is_empty();
-        let mut items = Vec::new();
+        let mut items = vec![Item::Poste];
         let mut hidden_below: Option<usize> = None;
         let rows = tree.rows();
         let mut header_done = false;
@@ -280,6 +307,14 @@ impl App {
                     });
                 }
             }
+        }
+        if items.len() > 1 {
+            items.insert(
+                1,
+                Item::Header {
+                    label: String::new(),
+                },
+            );
         }
         self.items = items;
         if self.selected >= self.items.len() {

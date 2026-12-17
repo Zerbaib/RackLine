@@ -201,6 +201,9 @@ async fn run_app<B: Backend>(
         terminal.draw(|f| ui::draw(f, app))?;
         match events.next(Duration::from_millis(250))? {
             None => {
+                if app.poste_at.elapsed() >= Duration::from_secs(2) {
+                    app.refresh_poste();
+                }
                 if lock_after.is_some_and(|d| app.last_activity.elapsed() >= d) {
                     app.locked = true;
                 }
@@ -382,7 +385,7 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
         KeyCode::Char('?') => app.mode = Mode::Help,
         KeyCode::Down | KeyCode::Char('j') => app.move_selection(1),
         KeyCode::Up | KeyCode::Char('k') => app.move_selection(-1),
-        KeyCode::Home => app.selected = 0,
+        KeyCode::Home | KeyCode::Char('h') => app.selected = 0,
         KeyCode::End => app.selected = app.items.len().saturating_sub(1),
         KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right => app.toggle_collapse(),
         KeyCode::Char('/') => app.mode = Mode::Search,

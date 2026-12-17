@@ -129,6 +129,10 @@ impl Config {
     /// Charge la configuration ; un fichier absent donne la configuration
     /// par défaut.
     pub fn load(path: &Path) -> Result<Self> {
+        if path.is_dir() {
+            // Windows ne signale pas toujours une erreur claire ici.
+            return Err(std::io::Error::other(format!("{} est un dossier", path.display())).into());
+        }
         match std::fs::read_to_string(path) {
             Ok(text) => Self::from_toml(&text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),

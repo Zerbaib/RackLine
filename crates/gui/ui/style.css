@@ -135,3 +135,23 @@ select {
   background-size: 5px 5px; background-repeat: no-repeat;
 }
 input[type=checkbox] { width: auto; accent-color: var(--accent); }
+/* Ce poste */
+.local { margin: 8px 10px 4px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); cursor: pointer; }
+.local.selected { border-color: var(--accent); background: #1f3346; }
+.local .t { display: flex; gap: 8px; align-items: center; font-weight: 600; }
+.local .t .os { margin-left: auto; font-weight: 400; font-size: 11px; }
+.local .s { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 8px; margin-top: 7px; font-size: 11px; color: var(--muted); align-items: center; }
+.mini { height: 5px; background: var(--bg); border-radius: 3px; overflow: hidden; }
+.mini i { display: block; height: 100%; background: var(--ok); }
+.host-pill b { color: var(--text); font-weight: 600; }
+.cores { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin: 6px 0 10px; }
+.core { height: 34px; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; position: relative; overflow: hidden; }
+.core i { position: absolute; bottom: 0; left: 0; right: 0; background: var(--accent); opacity: .75; }
+.ptable { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
+.ptable td { padding: 4px 2px; border-bottom: 1px solid var(--line); }
+.ptable td:first-child { width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ptable td.r { text-align: right; color: var(--muted); width: 110px; }
+[hidden] { display: none !important; }
+#poste-detail .facts { margin-top: 12px; }
+#poste-detail .meter { grid-template-columns: 56px 1fr 110px; }
+#poste-detail .meter b { white-space: nowrap; }

@@ -156,7 +156,9 @@ async fn seed(app: &mut App) {
 async fn seed_and_render_tree() {
     let Some(mut app) = app().await else { return };
     let empty = draw(&app);
-    assert!(empty.contains("Aucun hôte"));
+    assert_eq!(app.items, vec![Item::Poste]);
+    assert!(empty.contains("machine qui héberge Rackline"), "{empty}");
+    assert!(empty.contains("Ressources") && empty.contains("Capteurs"));
     seed(&mut app).await;
     assert!(matches!(app.mode, Mode::Normal));
     let s = draw(&app);
@@ -185,7 +187,10 @@ async fn seed_and_render_tree() {
 async fn navigation_collapse_tabs_help() {
     let Some(mut app) = app().await else { return };
     seed(&mut app).await;
-    press(&mut app, &[k(KeyCode::Home)]).await;
+    press(&mut app, &[k(KeyCode::Char('j')), k(KeyCode::Char('h'))]).await;
+    assert_eq!(app.selected_item(), Some(&Item::Poste));
+    assert!(draw(&app).contains("⌂ Ce poste"));
+    press(&mut app, &[k(KeyCode::Home), k(KeyCode::Down)]).await;
     assert!(matches!(app.selected_item(), Some(Item::Category { .. })));
     let s = draw(&app);
     assert!(s.contains("hôte(s) dans cette catégorie"));
@@ -639,4 +644,58 @@ fn normalize_enter() {
     assert_eq!(normalize(ctrl('j')).code, KeyCode::Enter);
     assert_eq!(normalize(k(KeyCode::Char('m'))).code, KeyCode::Char('m'));
     let _ = KeyEventKind::Press;
+}
+
+#[tokio::test]
+async fn poste_panel_and_refresh() {
+    let Some(mut app) = app().await else { return };
+    // Relevé sans poste : message d'attente.
+    app.poste = None;
+    app.selected = 0;
+    assert!(draw(&app).contains("Relevé en cours"));
+    for _ in 0..32 {
+        app.refresh_poste();
+    }
+    assert_eq!(app.rx_history.len(), 30);
+    let p = app.poste.as_mut().unwrap();
+    p.load = None;
+    p.sensors.clear();
+    p.power_watts = None;
+    assert!(draw(&app).contains("Aucun capteur lisible"));
+    let p = app.poste.as_mut().unwrap();
+    p.load = Some([0.42, 0.38, 0.35]);
+    p.power_watts = Some(38.0);
+    p.sensors = vec![rackline_core::poste::Sensor {
+        label: "CPU".into(),
+        value: "48 °C".into(),
+    }];
+    p.disks = vec![rackline_core::poste::DiskUsage {
+        mount: "/srv".into(),
+        used: 1 << 30,
+        total: 4 << 30,
+    }];
+    p.net = vec![rackline_core::poste::NetRate {
+        name: "enp5s0".into(),
+        rx: 1_258_291,
+        tx: 184_320,
+    }];
+    let s = draw(&app);
+    for txt in [
+        "0,42  0,38  0,35",
+        "38 W (RAPL)",
+        "48 °C",
+        "/srv",
+        "1,2 Mo/s",
+        "180 Ko/s",
+    ] {
+        assert!(s.contains(txt), "{txt} absent :\n{s}");
+    }
+}
+
+#[test]
+fn spark_bars() {
+    assert_eq!(ui::spark([0.0, 50.0, 100.0, 200.0], 100.0), "▁▅██");
+    assert_eq!(ui::spark([3.0], 0.0), "▁");
+    assert_eq!(ui::short_label("/opt/claude-code", 8), "/opt/cl…");
+    assert_eq!(ui::short_label("/srv", 8), "/srv");
 }

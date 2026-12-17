@@ -230,6 +230,17 @@ async fn reglages() {
 }
 
 #[tokio::test]
+async fn metriques_du_poste() {
+    let dir = testing::temp_dir("gui-poste");
+    let locked = GuiState::new(dir.join("config.toml"));
+    assert!(matches!(locked.poste().await, Err(Error::Locked)));
+    let Some(s) = state().await else { return };
+    let p = s.poste().await.unwrap();
+    assert!(p.threads >= 1 && p.mem_total > 0);
+    assert!(!p.hostname.is_empty());
+}
+
+#[tokio::test]
 async fn verrouillage_par_inactivite() {
     let Some(s) = state().await else { return };
     s.tree().await.unwrap();
