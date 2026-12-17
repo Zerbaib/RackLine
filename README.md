@@ -11,7 +11,7 @@
 | Modèle de données et configuration locale | ✅ |
 | Coffre chiffré (Argon2id + XChaCha20-Poly1305) | ✅ |
 | Base MariaDB (schéma, migrations) | ✅ |
-| Arborescence de catégories | ⏳ |
+| Arborescence de catégories | ✅ |
 | Client SSH intégré, vérification des empreintes | ⏳ |
 | CLI `rackline …` | ⏳ |
 | Métriques sans agent (Linux, RouterOS, IOS, Proxmox) | ⏳ |
