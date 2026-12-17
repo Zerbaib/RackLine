@@ -5,6 +5,7 @@
 //! et appliquées à chaque connexion.
 
 mod categories;
+mod hosts;
 mod vault_meta;
 
 use sqlx::mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions};
