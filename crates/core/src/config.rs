@@ -267,3 +267,33 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    #[test]
+    fn default_path_and_errors() {
+        // Sans variable, chemin standard ; la variable n'est pas modifiée ici
+        // pour ne pas gêner les autres tests.
+        if std::env::var_os("RACKLINE_CONFIG").is_none() {
+            assert!(Config::default_path().ends_with("rackline/config.toml"));
+        }
+        assert!(matches!(
+            Config::from_toml("[database]\nport = \"x\""),
+            Err(Error::Config(_))
+        ));
+        // Un dossier à la place du fichier : erreur d'entrée/sortie.
+        let dir = std::env::temp_dir();
+        assert!(matches!(Config::load(&dir), Err(Error::Io(_))));
+        let missing = dir.join("rackline-absent-xyz").join("config.toml");
+        assert_eq!(Config::load(&missing).unwrap(), Config::default());
+
+        let mut c = Config::default();
+        let key = c
+            .unlock_local_with(b"pw", KdfParams::insecure_for_tests())
+            .unwrap();
+        assert_eq!(c.db_password(&key).unwrap().as_str(), "");
+        assert!(matches!(c.wg_private_key(&key), Err(Error::Config(_))));
+    }
+}

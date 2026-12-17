@@ -4,11 +4,12 @@
 //! le modèle de données, le coffre chiffré, l'accès à MariaDB, le tunnel
 //! WireGuard optionnel, le client SSH et la collecte des métriques.
 
-pub mod agent;
 pub mod config;
 pub mod db;
 pub mod error;
 pub mod model;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod tree;
 pub mod vault;
 pub mod workspace;

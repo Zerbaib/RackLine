@@ -8,6 +8,10 @@ authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+# Outils de test partagés avec les autres crates.
+testing = []
+
 [dependencies]
 toml.workspace = true
 dirs.workspace = true

@@ -167,7 +167,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use crate::Error;
-    use crate::db::testing::test_db;
+    use crate::testing::test_db;
 
     #[tokio::test]
     async fn category_crud_and_move() {
