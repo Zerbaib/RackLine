@@ -41,3 +41,15 @@ jobs:
           cargo llvm-cov --workspace --summary-only
           --ignore-filename-regex '(main\.rs|testing\.rs)$'
           --fail-under-lines 95
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --workspace --all-targets
+      - name: Tests (sans MariaDB)
+        run: cargo test -p rackline-core -p rackline-tui
