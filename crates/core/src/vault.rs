@@ -141,7 +141,10 @@ impl MasterKey {
 }
 
 /// Secret chiffré : nonce + chiffré (tag Poly1305 inclus).
+///
+/// Sérialisé sous la forme texte `nonce:chiffré` en hexadécimal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
 pub struct Sealed {
     pub nonce: Vec<u8>,
     pub ciphertext: Vec<u8>,
@@ -167,6 +170,20 @@ impl Sealed {
             nonce: hex::decode(n).map_err(bad)?,
             ciphertext: hex::decode(c).map_err(bad)?,
         })
+    }
+}
+
+impl From<Sealed> for String {
+    fn from(s: Sealed) -> String {
+        s.to_hex()
+    }
+}
+
+impl TryFrom<String> for Sealed {
+    type Error = Error;
+
+    fn try_from(s: String) -> Result<Self> {
+        Sealed::from_hex(&s)
     }
 }
 
