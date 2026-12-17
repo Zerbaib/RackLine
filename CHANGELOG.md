@@ -34,6 +34,17 @@ Chaque ligne suit le format `X) partie - description;` :
 +) arborescence - chemins de catégories « Homelab/Réseau », insensibles à la casse;
 +) arborescence - filtre de recherche sur le nom, l'adresse, le type et les notes, en gardant les catégories parentes;
 +) arborescence - réordonner une catégorie parmi ses sœurs;
++) workspace - ouverture commune : coffre local, connexion MariaDB, coffre de la base créé au premier lancement;
++) agent - garde les clés en mémoire entre deux commandes, comme ssh-agent (socket Unix 0600);
++) agent - oubli des clés après le délai d'inactivité ou sur `rackline lock`;
++) cli - binaires `rackline` et `rl`;
++) cli - `init` : accès MariaDB et mot de passe maître, en interactif ou par options;
++) cli - `unlock`, `lock` et `status`;
++) cli - `ls` en arbre, filtré par catégorie ou par recherche (`-s`);
++) cli - `add`, `edit`, `show`, `rm` et `mv` pour les hôtes, recherche par début de nom;
++) cli - `cat add|rename|mv|up|down|rm`, parents créés automatiquement;
++) cli - `cred add|ls|passwd|rm` et `key add|ls|rm`, secrets demandés sans écho;
++) cli - `tunnel on|off|set` pour activer ou régler WireGuard;
 +) ci - fmt, clippy et tests à chaque push;
 +) ci - job « Build et tests » avec une MariaDB de test, requis pour merger vers main;
 +) readme - présentation, architecture et configuration;
