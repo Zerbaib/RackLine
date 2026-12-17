@@ -18,6 +18,12 @@ Chaque ligne suit le format `X) partie - description;` :
 +) config - variable RACKLINE_CONFIG pour choisir un autre fichier;
 +) config - tunnel WireGuard désactivé par défaut, activable dans la configuration;
 +) config - fichier écrit en 0600 sous Unix;
++) coffre - clé maître dérivée du mot de passe avec Argon2id (64 Mio, 3 passes);
++) coffre - chaque secret chiffré avec XChaCha20-Poly1305, nonce aléatoire de 192 bits et AAD liée à son contexte;
++) coffre - vérification du mot de passe maître sans en stocker le hash;
++) coffre - verrouillage manuel et automatique après X minutes d'inactivité;
++) coffre - clés et secrets effacés de la mémoire après usage (zeroize);
++) config - mot de passe MariaDB et clé privée WireGuard chiffrés dans le fichier local;
 +) ci - fmt, clippy et tests à chaque push;
 +) readme - présentation, architecture et configuration;
 ```
