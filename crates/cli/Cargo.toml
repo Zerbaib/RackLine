@@ -24,3 +24,4 @@ clap = { version = "4", features = ["derive", "env"] }
 rpassword = "7"
 zeroize = "1"
 hex = "0.4"
+ratatui = "0.29.0"

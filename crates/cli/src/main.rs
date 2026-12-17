@@ -4,6 +4,7 @@
 mod cmd;
 mod output;
 mod session;
+mod tui;
 
 use std::path::PathBuf;
 
@@ -70,6 +71,8 @@ pub enum Command {
     /// Active, désactive ou règle le tunnel WireGuard.
     #[command(subcommand)]
     Tunnel(cmd::tunnel::TunnelCommand),
+    /// Lance l'interface terminal.
+    Tui,
     /// Agent interne (lancé par `unlock`).
     #[command(hide = true)]
     Agent {
