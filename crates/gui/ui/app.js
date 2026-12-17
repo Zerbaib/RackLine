@@ -18,6 +18,7 @@ const state = {
   active: null,
   split: false,
   nextTab: 1,
+  poste: null,
 };
 
 // ---------- utilitaires ----------
@@ -164,8 +165,86 @@ function toggle(id) {
   renderTree();
 }
 
+// ---------- ce poste ----------
+
+const pct = (used, total) => (total ? (used * 100) / total : 0);
+const color = (p) => (p > 85 ? "var(--bad)" : p > 60 ? "var(--warn)" : "var(--ok)");
+function fmtBytes(b) {
+  const units = ["o", "Ko", "Mo", "Go", "To", "Po"];
+  let v = b, i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return i === 0 || v >= 100 ? `${Math.round(v)} ${units[i]}` : `${v.toFixed(1).replace(".", ",")} ${units[i]}`;
+}
+const fmtRate = (b) => `${fmtBytes(b)}/s`;
+function fmtUptime(s) {
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return d ? `${d} j ${h} h` : h ? `${h} h ${m} min` : `${m} min`;
+}
+const bar = (el, p) => { el.style.width = `${Math.min(100, p)}%`; el.style.background = color(p); };
+
+async function refreshPoste() {
+  let p;
+  try { p = await invoke("poste"); } catch { return; }
+  state.poste = p;
+  const ram = pct(p.mem_used, p.mem_total);
+  const disk = Math.max(0, ...p.disks.map((d) => pct(d.used, d.total)));
+  const temp = p.cpu_temp != null ? ` · ${Math.round(p.cpu_temp)} °C` : "";
+  $("poste-pill").hidden = false;
+  $("poste-text").innerHTML = `⌂ ${esc(p.hostname)} · CPU <b>${Math.round(p.cpu)} %</b> · RAM <b>${Math.round(ram)} %</b>${temp}`;
+  $("sb-poste").textContent = `⌂ ${p.hostname} CPU ${Math.round(p.cpu)} % · RAM ${Math.round(ram)} %`;
+  $("poste-card").hidden = false;
+  $("pc-name").textContent = `⌂ Ce poste — ${p.hostname}`;
+  $("pc-os").textContent = p.os.split(" (")[0];
+  bar($("pc-cpu"), p.cpu); $("pc-cpu-v").textContent = `${Math.round(p.cpu)} %`;
+  bar($("pc-ram"), ram); $("pc-ram-v").textContent = `${Math.round(ram)} %`;
+  bar($("pc-disk"), disk); $("pc-disk-v").textContent = `${Math.round(disk)} %`;
+  if (state.selected?.type === "poste") renderPoste();
+}
+
+function renderPoste() {
+  const p = state.poste;
+  if (!p) return;
+  $("p-name").textContent = `⌂ ${p.hostname}`;
+  $("p-os").textContent = p.os;
+  $("p-kernel").textContent = p.kernel || "—";
+  $("p-cpu-model").textContent = `${p.cpu_model} · ${p.cores} c / ${p.threads} t`;
+  $("p-uptime").textContent = fmtUptime(p.uptime);
+  $("p-load").textContent = p.load ? p.load.map((l) => l.toFixed(2).replace(".", ",")).join(" · ") : "— (Windows)";
+  $("p-cpu-title").textContent = `CPU — ${Math.round(p.cpu)} %`;
+  $("p-cores").style.gridTemplateColumns = `repeat(${Math.min(16, Math.max(1, p.cpu_threads.length))}, 1fr)`;
+  $("p-cores").innerHTML = p.cpu_threads.map((c, i) => `<div class="core" title="thread ${i} : ${Math.round(c)} %"><i style="height:${Math.min(100, c)}%"></i></div>`).join("");
+  bar($("p-ram"), pct(p.mem_used, p.mem_total));
+  $("p-ram-v").textContent = `${fmtBytes(p.mem_used)}/${fmtBytes(p.mem_total)}`;
+  bar($("p-swap"), pct(p.swap_used, p.swap_total));
+  $("p-swap-v").textContent = p.swap_total ? `${fmtBytes(p.swap_used)}/${fmtBytes(p.swap_total)}` : "—";
+  $("p-disks").innerHTML = p.disks.map((d) => {
+    const v = pct(d.used, d.total);
+    return `<tr><td title="${esc(d.mount)}">${esc(d.mount)}</td><td><div class="bar"><i style="width:${v}%;background:${color(v)}"></i></div></td><td class="r">${fmtBytes(d.used)}/${fmtBytes(d.total)}</td></tr>`;
+  }).join("") || `<tr><td class="muted" colspan="3">—</td></tr>`;
+  $("p-net").innerHTML = p.net.map((n) => `<tr><td title="${esc(n.name)}">${esc(n.name)}</td><td class="r">↓ ${fmtRate(n.rx)}</td><td class="r">↑ ${fmtRate(n.tx)}</td></tr>`).join("")
+    || `<tr><td class="muted" colspan="3">—</td></tr>`;
+  const sensors = p.sensors.map((s) => `<dt>${esc(s.label)}</dt><dd>${esc(s.value)}</dd>`);
+  if (p.power_watts != null) sensors.push(`<dt>Conso</dt><dd>${Math.round(p.power_watts)} W (RAPL)</dd>`);
+  $("p-sensors").innerHTML = sensors.join("") || `<dt>—</dt><dd class="muted">aucun capteur lisible</dd>`;
+}
+
+function showPanel(which) {
+  $("poste-detail").hidden = which !== "poste";
+  $("detail").hidden = which !== "host";
+  $("detail-empty").hidden = which !== "empty";
+  $("poste-card").classList.toggle("selected", which === "poste");
+}
+
+function selectPoste() {
+  state.selected = { type: "poste" };
+  renderTree();
+  showPanel("poste");
+  renderPoste();
+}
+
 function selectCategory(id) {
   state.selected = { type: "cat", id };
+  showPanel("empty");
   renderTree();
 }
 
@@ -173,8 +252,7 @@ async function selectHost(id, rerender = true) {
   state.selected = { type: "host", id };
   if (rerender) renderTree();
   const d = await call("host_detail", { id });
-  $("detail-empty").hidden = true;
-  $("detail").hidden = false;
+  showPanel("host");
   $("d-name").textContent = d.host.name;
   $("d-path").textContent = d.category_path || "Sans catégorie";
   $("d-kind").textContent = d.host.kind;
@@ -430,7 +508,7 @@ $("d-delete").onclick = () => {
   if (h) confirmBox(`Supprimer l'hôte ${h.name} (${h.address}) ?`, async () => {
     await call("delete_host", { id: h.id });
     state.selected = null;
-    $("detail").hidden = true; $("detail-empty").hidden = false;
+    showPanel("empty");
     await reload();
   });
 };
@@ -479,7 +557,13 @@ setInterval(async () => {
   await refreshStatus();
 }, 15000);
 
+// Métriques de ce poste : toutes les 2 s, tant que le coffre est ouvert.
+setInterval(() => {
+  if ($("lock-screen").hidden && $("setup-screen").hidden) refreshPoste();
+}, 2000);
+$("poste-card").onclick = selectPoste;
+
 (async () => {
   const s = await refreshStatus();
-  if (s.configured && s.unlocked) await reload();
+  if (s.configured && s.unlocked) { await reload(); refreshPoste(); }
 })();

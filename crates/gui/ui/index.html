@@ -12,6 +12,7 @@
     <div class="brand"><span class="logo">▤</span> Rackline</div>
     <div class="pill" id="tunnel-pill" title="Tunnel WireGuard"><span class="dot"></span><span id="tunnel-text">tunnel</span></div>
     <div class="pill" id="db-pill" title="Base MariaDB"><span class="dot ok"></span><span id="db-text">MariaDB</span></div>
+    <div class="pill host-pill" id="poste-pill" title="Machine qui héberge Rackline" hidden><span class="dot ok"></span><span id="poste-text"></span></div>
     <div class="search">
       <input id="search" type="search" placeholder="Rechercher un hôte, une IP…   Ctrl+K" autocomplete="off">
     </div>
@@ -26,6 +27,14 @@
       <div class="side-actions">
         <button id="btn-add-host">+ Hôte</button>
         <button id="btn-add-cat" class="ghost">+ Catégorie</button>
+      </div>
+      <div id="poste-card" class="local" hidden>
+        <div class="t"><span class="dot ok"></span><span id="pc-name">⌂ Ce poste</span><span class="muted os" id="pc-os"></span></div>
+        <div class="s">
+          <span>CPU</span><div class="mini"><i id="pc-cpu"></i></div><span id="pc-cpu-v"></span>
+          <span>RAM</span><div class="mini"><i id="pc-ram"></i></div><span id="pc-ram-v"></span>
+          <span>Disque</span><div class="mini"><i id="pc-disk"></i></div><span id="pc-disk-v"></span>
+        </div>
       </div>
       <div id="tree" class="tree" tabindex="0"></div>
     </aside>
@@ -51,6 +60,30 @@
     <!-- Fiche de l'hôte -->
     <aside id="details">
       <div id="detail-empty" class="muted center">Aucun hôte sélectionné</div>
+      <div id="poste-detail" hidden>
+        <div class="detail-head">
+          <span class="dot big ok"></span>
+          <div><h2 id="p-name"></h2><div class="muted">Machine qui héberge Rackline</div></div>
+          <span class="badge">local</span>
+        </div>
+        <dl class="facts">
+          <dt>Système</dt><dd id="p-os"></dd>
+          <dt>Noyau</dt><dd id="p-kernel"></dd>
+          <dt>CPU</dt><dd id="p-cpu-model"></dd>
+          <dt>Uptime</dt><dd id="p-uptime"></dd>
+          <dt>Charge</dt><dd id="p-load"></dd>
+        </dl>
+        <h3 id="p-cpu-title">CPU</h3>
+        <div class="cores" id="p-cores"></div>
+        <div class="meter"><span>RAM</span><div class="bar"><i id="p-ram"></i></div><b id="p-ram-v"></b></div>
+        <div class="meter"><span>Swap</span><div class="bar"><i id="p-swap"></i></div><b id="p-swap-v"></b></div>
+        <h3>Disques</h3>
+        <table class="ptable" id="p-disks"></table>
+        <h3>Réseau</h3>
+        <table class="ptable" id="p-net"></table>
+        <h3>Capteurs</h3>
+        <dl class="facts small" id="p-sensors"></dl>
+      </div>
       <div id="detail" hidden>
         <div class="detail-head">
           <span class="dot big" id="d-dot"></span>
@@ -95,6 +128,7 @@
     <span id="sb-tunnel">tunnel : désactivé</span>
     <span class="spacer"></span>
     <span id="sb-message"></span>
+    <span id="sb-poste"></span>
     <span id="sb-sync">synchro : —</span>
   </footer>
 
