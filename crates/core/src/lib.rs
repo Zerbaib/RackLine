@@ -10,6 +10,7 @@ pub mod error;
 pub mod model;
 pub mod tree;
 pub mod vault;
+pub mod workspace;
 
 pub use error::{Error, Result};
 
