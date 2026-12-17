@@ -5,8 +5,10 @@
 //! WireGuard optionnel, le client SSH et la collecte des métriques.
 
 pub mod config;
+pub mod db;
 pub mod error;
 pub mod model;
+pub mod tree;
 pub mod vault;
 
 pub use error::{Error, Result};
