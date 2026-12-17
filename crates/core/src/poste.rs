@@ -2,7 +2,8 @@
 //!
 //! La collecte passe par `sysinfo` (Linux, Windows, macOS) ; les capteurs
 //! que `sysinfo` ne lit pas (ventilateurs, consommation RAPL) sont lus
-//! directement dans `/sys` sous Linux. Tout ce qui manque reste `None` :
+//! directement dans `/sys` sous Linux. Sous Windows, le nom du système
+//! vient de `sysinfo` (pas d'`os-release`) et la charge moyenne n'existe pas. Tout ce qui manque reste `None` :
 //! une machine virtuelle n'a souvent ni capteur ni RAPL.
 
 use std::collections::HashSet;
@@ -47,7 +48,8 @@ pub struct Snapshot {
     pub cores: usize,
     pub threads: usize,
     pub uptime: u64,
-    pub load: [f64; 3],
+    /// Charge moyenne 1/5/15 min (absente sous Windows).
+    pub load: Option<[f64; 3]>,
     pub cpu: f32,
     pub cpu_threads: Vec<f32>,
     pub mem_used: u64,
@@ -175,8 +177,9 @@ impl Monitor {
             .filter_map(|c| Some((c.label().to_owned(), c.temperature()?)))
             .collect();
         let load = System::load_average()
-            .map(|l| [l.one, l.five, l.fifteen])
-            .unwrap_or_default();
+            .ok()
+            .filter(|_| !cfg!(windows))
+            .map(|l| [l.one, l.five, l.fifteen]);
         let mem = |f: fn(&System) -> u64| self.sys.as_ref().map(f).unwrap_or(0);
         let mut sensors = temperature_sensors(&temps);
         sensors.extend(read_fans(&self.sys_root));
