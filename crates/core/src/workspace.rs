@@ -89,6 +89,71 @@ impl Workspace {
         Ok(Tree::build(&cats, &hosts))
     }
 
+    /// Paramètres de connexion SSH d'un hôte : la clé SSH d'abord, puis le
+    /// mot de passe de l'identifiant. Sans identifiant, l'utilisateur est
+    /// `root`.
+    pub async fn ssh_target(&self, host: &crate::model::Host) -> Result<crate::ssh::Target> {
+        use crate::ssh::Auth;
+        let mut auth = Vec::new();
+        let mut user = "root".to_owned();
+        if let Some(id) = host.ssh_key_id {
+            auth.push(Auth::Key(
+                self.db.ssh_key(id).await?.private_key(&self.keys.db)?,
+            ));
+        }
+        if let Some(id) = host.credential_id {
+            let c = self.db.credential(id).await?;
+            auth.push(Auth::Password(c.secret(&self.keys.db)?));
+            user = c.username;
+        }
+        if auth.is_empty() {
+            return Err(Error::Invalid(format!(
+                "aucun identifiant ni clé SSH pour {}",
+                host.name
+            )));
+        }
+        Ok(crate::ssh::Target {
+            address: host.address.clone(),
+            port: host.port,
+            user,
+            auth,
+        })
+    }
+
+    /// Ouvre un shell SSH sur l'hôte. Au premier contact, l'empreinte est
+    /// enregistrée et rendue ; ensuite elle doit correspondre.
+    pub async fn open_shell(
+        &self,
+        host: &crate::model::Host,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(crate::ssh::Shell, Option<crate::ssh::HostKey>)> {
+        if self.config.tunnel.enabled {
+            return Err(Error::Invalid(
+                "le tunnel WireGuard n'est pas encore disponible pour SSH".into(),
+            ));
+        }
+        let target = self.ssh_target(host).await?;
+        let known: Vec<crate::ssh::HostKey> = self
+            .db
+            .known_hosts(host.id)
+            .await?
+            .into_iter()
+            .map(|k| crate::ssh::HostKey {
+                key_type: k.key_type,
+                fingerprint: k.fingerprint,
+            })
+            .collect();
+        let (shell, key) = crate::ssh::open_shell(&target, &known, cols, rows).await?;
+        if known.is_empty() {
+            self.db
+                .trust_host_key(host.id, &key.key_type, &key.fingerprint)
+                .await?;
+            return Ok((shell, Some(key)));
+        }
+        Ok((shell, None))
+    }
+
     /// Trouve un hôte par nom exact, sinon par début de nom s'il est unique.
     pub async fn find_host(&self, name: &str) -> Result<crate::model::Host> {
         if let Ok(h) = self.db.host_by_name(name).await {
@@ -134,6 +199,79 @@ mod tests {
     use super::*;
     use crate::model::NewHost;
     use crate::testing;
+
+    #[tokio::test]
+    async fn ssh_premier_contact_puis_empreinte_changee() {
+        let dir = testing::temp_dir("ws-ssh");
+        let Some(path) = testing::test_config(&dir, "maitre").await else {
+            return;
+        };
+        let mut ws = Workspace::open(&path, "maitre").await.unwrap();
+        let srv = testing::ssh_server().await;
+        let mut host = ws
+            .db
+            .create_host(&NewHost {
+                name: "srv".into(),
+                address: "127.0.0.1".into(),
+                port: srv.port,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        // Ni identifiant ni clé : refusé avant toute connexion.
+        assert!(matches!(
+            ws.open_shell(&host, 80, 24).await,
+            Err(Error::Invalid(_))
+        ));
+
+        let key = ws.key().clone();
+        let cred = ws
+            .db
+            .create_credential(&key, "c", testing::SSH_USER, testing::SSH_PASSWORD)
+            .await
+            .unwrap();
+        let k = ws
+            .db
+            .create_ssh_key(
+                &key,
+                "k",
+                "ssh-ed25519",
+                "ssh-ed25519 AAAA",
+                &srv.client_key,
+            )
+            .await
+            .unwrap();
+        host.credential_id = Some(cred);
+        host.ssh_key_id = Some(k);
+        let target = ws.ssh_target(&host).await.unwrap();
+        assert_eq!(target.user, testing::SSH_USER);
+        assert_eq!(target.auth.len(), 2);
+
+        let (shell, first) = ws.open_shell(&host, 80, 24).await.unwrap();
+        assert_eq!(first, Some(srv.host_key.clone()));
+        shell.close();
+        let (shell, again) = ws.open_shell(&host, 80, 24).await.unwrap();
+        assert_eq!(again, None);
+        shell.close();
+
+        // Un autre serveur sur la même fiche : empreinte changée.
+        let other = testing::ssh_server().await;
+        host.port = other.port;
+        assert!(matches!(
+            ws.open_shell(&host, 80, 24).await,
+            Err(Error::HostKeyChanged(_))
+        ));
+        ws.db.forget_host_keys(host.id).await.unwrap();
+        let (shell, new) = ws.open_shell(&host, 80, 24).await.unwrap();
+        assert_eq!(new, Some(other.host_key));
+        shell.close();
+
+        ws.config.tunnel.enabled = true;
+        assert!(matches!(
+            ws.open_shell(&host, 80, 24).await,
+            Err(Error::Invalid(_))
+        ));
+    }
 
     #[tokio::test]
     async fn open_find_and_errors() {
