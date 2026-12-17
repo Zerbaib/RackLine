@@ -1,0 +1,12 @@
+//! Cœur partagé de Rackline.
+//!
+//! Ce crate regroupe tout ce qui est commun à la GUI, à la CLI et à la TUI :
+//! le modèle de données, le coffre chiffré, l'accès à MariaDB, le tunnel
+//! WireGuard optionnel, le client SSH et la collecte des métriques.
+
+pub mod error;
+
+pub use error::{Error, Result};
+
+/// Version de Rackline, reprise du `Cargo.toml` du workspace.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

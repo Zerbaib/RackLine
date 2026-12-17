@@ -1,0 +1,28 @@
+//! Erreurs communes du cœur.
+
+use thiserror::Error;
+
+/// Résultat utilisé dans tout le cœur.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Erreur du cœur de Rackline.
+///
+/// Les messages ne contiennent jamais de secret.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// Erreur d'entrée/sortie (fichier de configuration, socket...).
+    #[error("entrée/sortie : {0}")]
+    Io(#[from] std::io::Error),
+
+    /// Configuration locale invalide ou absente.
+    #[error("configuration : {0}")]
+    Config(String),
+
+    /// Élément introuvable (hôte, catégorie, identifiant...).
+    #[error("introuvable : {0}")]
+    NotFound(String),
+
+    /// Donnée invalide fournie par l'utilisateur.
+    #[error("invalide : {0}")]
+    Invalid(String),
+}
