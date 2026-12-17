@@ -83,14 +83,10 @@ impl MasterKey {
         Ok(Self(key))
     }
 
-    /// Reconstruit une clé à partir de ses octets (agent de déverrouillage).
-    pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
-        Self(bytes)
-    }
-
-    /// Octets de la clé, à n'exposer qu'à l'agent local.
-    pub fn expose_bytes(&self) -> &[u8; KEY_LEN] {
-        &self.0
+    /// Octets de la clé, pour comparer deux clés dans les tests.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn expose_for_tests(&self) -> [u8; KEY_LEN] {
+        self.0
     }
 
     fn cipher(&self) -> XChaCha20Poly1305 {
@@ -385,5 +381,48 @@ mod tests {
     fn debug_hides_key() {
         let (_, key) = VaultMeta::create(b"pw", params()).unwrap();
         assert_eq!(format!("{key:?}"), "MasterKey(***)");
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    #[test]
+    fn vault_idle_lock_and_key_unlock() {
+        let (_, key) = VaultMeta::create(b"pw", KdfParams::insecure_for_tests()).unwrap();
+        let mut v = Vault::new(15);
+        assert_eq!(v.lock_after, Some(Duration::from_secs(900)));
+        v.unlock_with_key(key);
+        assert!(v.is_unlocked());
+        v.lock_after = Some(Duration::ZERO);
+        assert!(v.check_idle());
+        assert!(!v.is_unlocked());
+        assert!(!v.check_idle());
+    }
+
+    #[test]
+    fn bad_inputs() {
+        let (_, key) = VaultMeta::create(b"pw", KdfParams::insecure_for_tests()).unwrap();
+        assert!(Sealed::from_hex("pas-de-deux-points").is_err());
+        assert!(Sealed::from_hex("zz:00").is_err());
+        assert!(Sealed::try_from("00:zz".to_owned()).is_err());
+        let bad_nonce = Sealed {
+            nonce: vec![0; 3],
+            ciphertext: vec![0; 20],
+        };
+        assert!(key.open(&bad_nonce, b"").is_err());
+        let not_utf8 = key.seal(&[0xff, 0xfe], b"").unwrap();
+        assert!(key.open_str(&not_utf8, b"").is_err());
+        let bad = KdfParams {
+            m_cost: 1,
+            t_cost: 0,
+            p_cost: 0,
+        };
+        assert!(MasterKey::derive(b"pw", b"saltsaltsalt", bad).is_err());
+        assert!(MasterKey::derive(b"pw", b"x", KdfParams::insecure_for_tests()).is_err());
+        assert_eq!(KdfParams::default().m_cost, 65536);
+        let s: String = key.seal(b"a", b"").unwrap().into();
+        assert!(s.contains(':'));
     }
 }

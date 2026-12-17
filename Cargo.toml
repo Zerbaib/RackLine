@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli"]
-default-members = ["crates/core", "crates/cli"]
+members = ["crates/core", "crates/tui"]
+default-members = ["crates/core", "crates/tui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,11 +16,16 @@ rackline-core = { path = "crates/core" }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-tracing = "0.1"
 toml = "0.9"
 dirs = "6"
+
+# Argon2 et le chiffrement restent rapides même en debug (tests).
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

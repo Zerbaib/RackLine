@@ -142,8 +142,8 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
-    use crate::db::testing::test_db;
     use crate::model::{HostKind, NewHost};
+    use crate::testing::test_db;
 
     #[tokio::test]
     async fn host_crud() {

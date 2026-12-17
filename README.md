@@ -1,8 +1,10 @@
 # Rackline
 
-**Rackline** (commande `rackline`, alias `rl`) est un gestionnaire de connexions SSH, en GUI et en CLI/TUI. Il liste tous les serveurs, routeurs et switchs, ouvre les sessions dans des onglets et garde toute la configuration (hôtes, catégories, identifiants, clés) dans une base MariaDB chiffrée côté client : on lance l'appli depuis n'importe quel poste et on retrouve tout, sans rien réimporter.
+**Rackline** (commande `rackline`, alias `rl`) est un gestionnaire de connexions SSH, en interface terminal (TUI) et en interface graphique (GUI). Il liste tous les serveurs, routeurs et switchs, ouvre les sessions dans des onglets et garde toute la configuration (hôtes, catégories, identifiants, clés) dans une base MariaDB chiffrée côté client : on lance l'appli depuis n'importe quel poste et on retrouve tout, sans rien réimporter.
 
 > Projet en cours de construction. L'état de chaque partie est suivi dans le [CHANGELOG](CHANGELOG.md).
+
+![TUI : arbre des hôtes et fiche](docs/captures/tui-hotes.png)
 
 ## Fonctionnalités
 
@@ -12,12 +14,13 @@
 | Coffre chiffré (Argon2id + XChaCha20-Poly1305) | ✅ |
 | Base MariaDB (schéma, migrations) | ✅ |
 | Arborescence de catégories | ✅ |
-| Client SSH intégré, vérification des empreintes | ⏳ |
-| CLI `rackline …` | ✅ (sauf `connect`, `stats`, `tui`) |
-| Métriques sans agent (Linux, RouterOS, IOS, Proxmox) | ⏳ |
-| TUI | ⏳ |
-| Tunnel WireGuard intégré (optionnel) | ⏳ |
+| TUI : arbre, fiche, recherche, formulaires, coffre, réglages | ✅ |
 | GUI (Tauri + xterm.js) | ⏳ |
+| Client SSH intégré, onglets, vérification des empreintes | ⏳ |
+| Métriques sans agent (Linux, Proxmox, RouterOS) | ⏳ |
+| Tunnel WireGuard intégré (optionnel) | ⏳ |
+
+Hôtes pris en charge : Linux (Debian, Ubuntu, AlmaLinux…), Proxmox, MikroTik RouterOS, Cisco IOS, SwOS.
 
 ## Architecture
 
@@ -25,49 +28,63 @@ Workspace Cargo en Rust :
 
 | Crate | Rôle |
 |---|---|
-| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, agent, tunnel, SSH, métriques |
-| `crates/cli` (`rackline-cli`) | Binaires `rackline` et `rl` : CLI et TUI |
+| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, arborescence, espace de travail, (tunnel, SSH, métriques à venir) |
+| `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal |
 
-## Démarrage rapide
+## Installation
 
 ```sh
-cargo install --path crates/cli      # installe rackline et rl
-rackline init                        # accès MariaDB + mot de passe maître
-rackline unlock                      # déverrouille pour 15 min
-rackline cat add Homelab/Réseau
-rackline cred add admin-lan admin    # mot de passe demandé, chiffré
-rackline add rb5009 192.168.88.1 --cat Homelab/Réseau -t routeros --cred admin-lan
-rackline ls
+cargo install --path crates/tui      # installe rackline et rl
+rackline                             # premier lancement : assistant de configuration
 ```
 
-## CLI
+Au premier lancement, la TUI demande l'accès à MariaDB (hôte, port, utilisateur, base, mot de passe) et un mot de passe maître. Elle crée alors le fichier de configuration local et le coffre dans la base.
 
-| Commande | Rôle |
+![Premier lancement](docs/captures/tui-premier-lancement.png)
+
+Ensuite, chaque lancement commence par le mot de passe maître :
+
+![Coffre verrouillé](docs/captures/tui-verrou.png)
+
+## TUI
+
+Arbre des hôtes à gauche, onglets et fiche de l'hôte à droite, barre d'état en bas.
+
+| Touche | Action |
 |---|---|
-| `rackline init` | Configure MariaDB et crée le coffre (options `--db-host`, `--db-user`, `--db-name`…) |
-| `rackline unlock [--minutes N]` | Déverrouille le coffre pour les commandes suivantes |
-| `rackline lock` | Verrouille le coffre (les clés sont effacées) |
-| `rackline status` | État de la base, du tunnel et du coffre |
-| `rackline ls [catégorie] [-s texte]` | Liste les hôtes en arbre |
-| `rackline show <hôte>` | Fiche d'un hôte |
-| `rackline add <nom> <ip> [--cat C] [-p port] [-t type] [--cred I] [--key K] [--notes N]` | Ajoute un hôte |
-| `rackline edit <hôte> [--name …] [--address …] …` | Modifie un hôte |
-| `rackline mv <hôte> <catégorie>` | Déplace un hôte (`/` = racine) |
-| `rackline rm <hôte> [-y]` | Supprime un hôte |
-| `rackline cat add\|rename\|mv\|up\|down\|rm …` | Gère l'arborescence des catégories |
-| `rackline cred add\|ls\|passwd\|rm …` | Identifiants (utilisateur + mot de passe chiffré) |
-| `rackline key add\|ls\|rm …` | Clés SSH (partie privée chiffrée) |
-| `rackline tunnel on\|off\|set …` | Active, désactive ou règle WireGuard |
+| `↑` `↓` / `j` `k` | Se déplacer |
+| `↵` | Connecter l'hôte (onglet SSH) / replier une catégorie |
+| `t` | Nouvel onglet |
+| `Alt+1..9` | Aller à l'onglet |
+| `w` | Fermer l'onglet |
+| `espace` | Replier / déplier une catégorie |
+| `/` | Chercher (nom, IP, type, notes) |
+| `a` | Ajouter un hôte (dans la catégorie sélectionnée) |
+| `c` | Créer une catégorie |
+| `e` | Éditer l'hôte |
+| `r` | Renommer ou déplacer la catégorie |
+| `[` `]` | Monter / descendre la catégorie |
+| `d` | Supprimer (avec confirmation) |
+| `v` | Coffre : identifiants et clés SSH |
+| `S` | Réglages : tunnel WireGuard, délai de verrouillage |
+| `F5` | Recharger depuis la base |
+| `L` | Verrouiller le coffre |
+| `?` | Aide |
+| `q` | Quitter |
 
-Types d'hôtes : `linux` (Debian, Ubuntu, AlmaLinux…), `proxmox`, `routeros`, `ios`, `swos`. Un hôte peut être désigné par le début de son nom s'il n'y a pas d'ambiguïté (`rackline show rb`).
+Dans les formulaires : `Tab` / `↓` champ suivant, `←` `→` pour les listes de choix, `Ctrl+U` vide le champ, `↵` enregistre, `Échap` annule.
 
-Le mot de passe maître est demandé une fois par `rackline unlock`. Un petit agent (comme `ssh-agent`) garde ensuite les clés en mémoire, derrière une socket Unix lisible seulement par vous, jusqu'au délai d'inactivité ou à `rackline lock`.
+| Recherche | Ajout d'un hôte |
+|---|---|
+| ![Recherche](docs/captures/tui-recherche.png) | ![Ajout](docs/captures/tui-ajout.png) |
 
-Pour l'automatisation, `RACKLINE_MASTER_PASSWORD`, `RACKLINE_DB_PASSWORD` et `RACKLINE_SECRET` évitent les invites. À réserver aux scripts : une variable d'environnement est moins protégée qu'une saisie.
+| Coffre | Réglages |
+|---|---|
+| ![Coffre](docs/captures/tui-coffre.png) | ![Réglages](docs/captures/tui-reglages.png) |
 
 ## Configuration locale
 
-Seul un petit fichier reste sur le poste : `~/.config/rackline/config.toml` sous Linux, `%APPDATA%\rackline\config.toml` sous Windows. La variable `RACKLINE_CONFIG` permet d'en utiliser un autre.
+Seul un petit fichier reste sur le poste : `~/.config/rackline/config.toml` sous Linux, `%APPDATA%\rackline\config.toml` sous Windows. L'option `--config` ou la variable `RACKLINE_CONFIG` permettent d'en utiliser un autre.
 
 ```toml
 [database]
@@ -75,6 +92,7 @@ host = "127.0.0.1"
 port = 3306
 user = "rackline"
 name = "rackline"
+password = "…:…"            # chiffré (nonce:chiffré)
 
 [tunnel]
 # WireGuard est optionnel : désactivé par défaut, quand l'appli tourne
@@ -91,7 +109,7 @@ keepalive = 25
 lock_after_minutes = 15
 ```
 
-Le fichier est écrit avec les droits `0600`. Il ne contient aucun secret en clair.
+Le fichier est écrit avec les droits `0600`. Il ne contient aucun secret en clair. Tout se règle aussi depuis la TUI (touche `S`).
 
 ## Base MariaDB
 
@@ -127,13 +145,20 @@ export RACKLINE_TEST_DB_URL=mysql://rackline:motdepasse@127.0.0.1:3306
 cargo test
 ```
 
-La CI (job **Build et tests**) compile tout le workspace, vérifie le formatage et clippy, et lance les tests avec une MariaDB de test. Une PR vers `main` ne peut être mergée que si ce job est vert.
+Couverture (95 % des lignes minimum, vérifiée par la CI) :
+
+```sh
+cargo install cargo-llvm-cov
+cargo llvm-cov --workspace --summary-only --ignore-filename-regex '(main\.rs|testing\.rs)$'
+```
+
+La TUI est testée sur un terminal virtuel (`ratatui::backend::TestBackend`) avec des scénarios clavier complets. La CI (job **Build et tests**) compile tout le workspace, vérifie le formatage et clippy, lance les tests avec une MariaDB de test et échoue sous 95 % de couverture. Une PR vers `main` ne peut être mergée que si ce job est vert.
 
 ## Sécurité
 
 - Mot de passe maître demandé au lancement, clé dérivée avec Argon2id (64 Mio, 3 passes, sel aléatoire).
-- Chaque secret (mot de passe, clé privée SSH, clé privée WireGuard) est chiffré côté client avec XChaCha20-Poly1305 avant d'aller en base : MariaDB ne voit que du chiffré. Chaque chiffré est lié à son contexte (table, identifiant) : on ne peut pas le recopier sur une autre ligne.
+- Chaque secret (mot de passe, clé privée SSH, clé privée WireGuard) est chiffré côté client avec XChaCha20-Poly1305 avant d'aller en base : MariaDB ne voit que du chiffré. Chaque chiffré est lié à sa table : on ne peut pas le recopier ailleurs.
 - Le mot de passe maître n'est jamais stocké, même haché : une valeur connue chiffrée sert à le vérifier.
-- Le coffre se verrouille après X minutes d'inactivité (`[vault] lock_after_minutes`) ou à la demande ; la clé est alors effacée de la mémoire.
+- Le coffre se verrouille après X minutes d'inactivité ou avec `L` ; la clé est alors effacée de la mémoire. Il faut le déverrouiller pour tout : liste des hôtes comme nouvelles connexions. Les sessions SSH déjà ouvertes restent actives.
 - Le fichier local ne garde le mot de passe MariaDB et la clé WireGuard que chiffrés, avec son propre sel.
 - Aucun secret en clair dans le code, les logs ou la base.
