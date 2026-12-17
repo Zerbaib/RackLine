@@ -45,6 +45,15 @@ impl Field {
         }
     }
 
+    pub fn secret(label: &'static str) -> Self {
+        Self {
+            label,
+            value: String::new(),
+            choices: None,
+            secret: true,
+        }
+    }
+
     pub fn choice(label: &'static str, value: impl Into<String>, choices: Vec<String>) -> Self {
         Self {
             label,
@@ -70,7 +79,10 @@ pub enum FormKind {
     AddHost,
     EditHost(Id),
     AddCategory,
-    RenameCategory(Id),
+    EditCategory(Id),
+    AddCredential,
+    ImportKey,
+    Settings,
 }
 
 #[derive(Debug, Clone)]
@@ -88,14 +100,39 @@ pub enum Mode {
     Normal,
     Search,
     Form(Form),
-    Confirm { question: String, action: Confirm },
+    Confirm {
+        question: String,
+        action: Confirm,
+    },
     Help,
+    /// Coffre : identifiants et clés SSH.
+    Vault {
+        selected: usize,
+    },
+}
+
+/// Ligne de la vue « Coffre ».
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VaultEntry {
+    Credential {
+        id: Id,
+        name: String,
+        username: String,
+    },
+    Key {
+        id: Id,
+        name: String,
+        key_type: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
 pub enum Confirm {
     DeleteHost(Id),
     DeleteCategory(Id),
+    DeleteCredential(Id),
+    DeleteKey(Id),
 }
 
 /// Onglet de session (les sessions SSH arrivent avec le client SSH).
@@ -122,6 +159,8 @@ pub struct App {
     pub creds: HashMap<Id, (String, String)>,
     /// Clés SSH par id : nom.
     pub keys: HashMap<Id, String>,
+    /// Entrées de la vue « Coffre ».
+    pub vault_entries: Vec<VaultEntry>,
 }
 
 impl App {
@@ -145,6 +184,7 @@ impl App {
             locked: false,
             creds: HashMap::new(),
             keys: HashMap::new(),
+            vault_entries: Vec::new(),
         };
         app.reload().await?;
         app.select_first_host();
@@ -162,14 +202,28 @@ impl App {
             .into_iter()
             .map(|c| (c.id, (c.name, c.username)))
             .collect();
-        self.keys = self
-            .ws
-            .db
-            .ssh_keys()
-            .await?
-            .into_iter()
-            .map(|k| (k.id, k.name))
+        let keys = self.ws.db.ssh_keys().await?;
+        let mut entries: Vec<VaultEntry> = self
+            .creds
+            .iter()
+            .map(|(id, (name, username))| VaultEntry::Credential {
+                id: *id,
+                name: name.clone(),
+                username: username.clone(),
+            })
             .collect();
+        entries.sort_by_key(|e| match e {
+            VaultEntry::Credential { name, .. } | VaultEntry::Key { name, .. } => {
+                name.to_lowercase()
+            }
+        });
+        entries.extend(keys.iter().map(|k| VaultEntry::Key {
+            id: k.id,
+            name: k.name.clone(),
+            key_type: k.key_type.clone(),
+        }));
+        self.vault_entries = entries;
+        self.keys = keys.into_iter().map(|k| (k.id, k.name)).collect();
         self.rebuild();
         Ok(())
     }
@@ -292,6 +346,36 @@ impl App {
                 self.collapsed.insert(id);
             }
             self.rebuild();
+        }
+    }
+
+    /// Formulaire des réglages (tunnel WireGuard optionnel, verrouillage).
+    pub fn settings_form(&self) -> Form {
+        let c = &self.ws.config;
+        let onoff = vec!["désactivé".to_owned(), "activé".to_owned()];
+        Form {
+            kind: FormKind::Settings,
+            title: " Réglages ".into(),
+            fields: vec![
+                Field::choice(
+                    "Tunnel WG",
+                    if c.tunnel.enabled {
+                        "activé"
+                    } else {
+                        "désactivé"
+                    },
+                    onoff,
+                ),
+                Field::text("Adresse", c.tunnel.address.clone()),
+                Field::text("Clé pair", c.tunnel.peer_public_key.clone()),
+                Field::text("Endpoint", c.tunnel.endpoint.clone()),
+                Field::text("AllowedIPs", c.tunnel.allowed_ips.clone()),
+                Field::text("Keepalive", c.tunnel.keepalive.to_string()),
+                Field::secret("Clé privée"),
+                Field::text("Verrou (min)", c.vault.lock_after_minutes.to_string()),
+            ],
+            focus: 0,
+            error: None,
         }
     }
 
@@ -459,15 +543,113 @@ impl App {
                 self.reload().await.map_err(|e| e.to_string())?;
                 Ok(format!("Catégorie {} créée.", c.name))
             }
-            FormKind::RenameCategory(id) => {
+            FormKind::EditCategory(id) => {
+                let db = &self.ws.db;
+                db.rename_category(*id, &v(0))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let parent = if v(1) == "/" {
+                    None
+                } else {
+                    self.tree.find_path(&v(1)).map(|n| n.category.id)
+                };
+                let current = db.category(*id).await.map_err(|e| e.to_string())?.parent_id;
+                if parent != current {
+                    db.move_category(*id, parent)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                self.reload().await.map_err(|e| e.to_string())?;
+                Ok("Catégorie enregistrée.".into())
+            }
+            FormKind::AddCredential => {
+                if v(0).is_empty() || v(1).is_empty() {
+                    return Err("nom et utilisateur obligatoires".into());
+                }
                 self.ws
                     .db
-                    .rename_category(*id, &v(0))
+                    .create_credential(self.ws.key(), &v(0), &v(1), &form.fields[2].value)
                     .await
                     .map_err(|e| e.to_string())?;
                 self.reload().await.map_err(|e| e.to_string())?;
-                Ok("Catégorie renommée.".into())
+                Ok(format!(
+                    "Identifiant {} enregistré (mot de passe chiffré).",
+                    v(0)
+                ))
+            }
+            FormKind::ImportKey => {
+                let path = expand_home(&v(1));
+                let private = zeroize::Zeroizing::new(
+                    std::fs::read_to_string(&path).map_err(|e| format!("{path} : {e}"))?,
+                );
+                if !private.contains("PRIVATE KEY") {
+                    return Err(format!("{path} n'est pas une clé privée"));
+                }
+                let pub_path = if v(2).is_empty() {
+                    format!("{path}.pub")
+                } else {
+                    expand_home(&v(2))
+                };
+                let public =
+                    std::fs::read_to_string(&pub_path).map_err(|e| format!("{pub_path} : {e}"))?;
+                let public = public.trim();
+                let key_type = public
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("inconnu")
+                    .to_owned();
+                self.ws
+                    .db
+                    .create_ssh_key(self.ws.key(), &v(0), &key_type, public, &private)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                self.reload().await.map_err(|e| e.to_string())?;
+                Ok(format!(
+                    "Clé {} ({key_type}) importée, partie privée chiffrée.",
+                    v(0)
+                ))
+            }
+            FormKind::Settings => {
+                let lock: u32 = v(7)
+                    .parse()
+                    .map_err(|_| "délai de verrouillage invalide".to_owned())?;
+                let keepalive: u16 = v(5).parse().map_err(|_| "keepalive invalide".to_owned())?;
+                let local = self.ws.local_key().clone();
+                let c = &mut self.ws.config;
+                c.tunnel.enabled = v(0) == "activé";
+                c.tunnel.address = v(1);
+                c.tunnel.peer_public_key = v(2);
+                c.tunnel.endpoint = v(3);
+                c.tunnel.allowed_ips = v(4);
+                c.tunnel.keepalive = keepalive;
+                if !form.fields[6].value.is_empty() {
+                    c.set_wg_private_key(&local, form.fields[6].value.trim())
+                        .map_err(|e| e.to_string())?;
+                }
+                c.vault.lock_after_minutes = lock;
+                if c.tunnel.enabled && c.tunnel.private_key.is_none() {
+                    return Err("tunnel activé sans clé privée WireGuard".into());
+                }
+                self.ws.save_config().map_err(|e| e.to_string())?;
+                Ok(
+                    "Réglages enregistrés (le tunnel s'applique au prochain déverrouillage)."
+                        .into(),
+                )
             }
         }
     }
+}
+
+/// Remplace `~` par le dossier personnel.
+fn expand_home(p: &str) -> String {
+    match (p.strip_prefix("~/"), dirs_home()) {
+        (Some(rest), Some(home)) => format!("{home}/{rest}"),
+        _ => p.to_owned(),
+    }
+}
+
+fn dirs_home() -> Option<String> {
+    std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok()
 }
