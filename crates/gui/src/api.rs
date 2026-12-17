@@ -455,3 +455,7 @@ fn expand_home(p: &str) -> PathBuf {
         _ => PathBuf::from(p),
     }
 }
+
+#[cfg(test)]
+#[path = "api_tests.rs"]
+mod tests;
