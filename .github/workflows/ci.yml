@@ -6,7 +6,8 @@ on:
   pull_request:
 
 jobs:
-  check:
+  build-test:
+    name: Build et tests
     runs-on: ubuntu-latest
     services:
       mariadb:
@@ -25,6 +26,9 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --workspace --all-targets
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - name: Tests unitaires
+        run: cargo test --workspace
