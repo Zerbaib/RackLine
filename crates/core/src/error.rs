@@ -22,6 +22,18 @@ pub enum Error {
     #[error("introuvable : {0}")]
     NotFound(String),
 
+    /// Erreur cryptographique (le message ne contient aucun secret).
+    #[error("chiffrement : {0}")]
+    Crypto(String),
+
+    /// Mot de passe maître incorrect.
+    #[error("mot de passe maître incorrect")]
+    BadPassword,
+
+    /// Le coffre est verrouillé.
+    #[error("coffre verrouillé : lancez `rackline unlock`")]
+    Locked,
+
     /// Donnée invalide fournie par l'utilisateur.
     #[error("invalide : {0}")]
     Invalid(String),
