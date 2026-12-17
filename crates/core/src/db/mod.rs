@@ -4,6 +4,9 @@
 //! nécessaire pour compiler. Les migrations sont embarquées dans le binaire
 //! et appliquées à chaque connexion.
 
+mod categories;
+mod vault_meta;
+
 use sqlx::mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions};
 
 use crate::{Error, Result};
