@@ -7,6 +7,7 @@
 pub mod config;
 pub mod error;
 pub mod model;
+pub mod vault;
 
 pub use error::{Error, Result};
 

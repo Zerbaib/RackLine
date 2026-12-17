@@ -9,7 +9,7 @@
 | Fonctionnalité | État |
 |---|---|
 | Modèle de données et configuration locale | ✅ |
-| Coffre chiffré (Argon2id + XChaCha20-Poly1305) | ⏳ |
+| Coffre chiffré (Argon2id + XChaCha20-Poly1305) | ✅ |
 | Base MariaDB (schéma, migrations) | ⏳ |
 | Arborescence de catégories | ⏳ |
 | Client SSH intégré, vérification des empreintes | ⏳ |
@@ -64,6 +64,9 @@ cargo test
 
 ## Sécurité
 
-- Mot de passe maître demandé au lancement, clé dérivée avec Argon2id.
-- Chaque secret (mot de passe, clé privée SSH, clé privée WireGuard) est chiffré côté client avant d'aller en base : MariaDB ne voit que du chiffré.
+- Mot de passe maître demandé au lancement, clé dérivée avec Argon2id (64 Mio, 3 passes, sel aléatoire).
+- Chaque secret (mot de passe, clé privée SSH, clé privée WireGuard) est chiffré côté client avec XChaCha20-Poly1305 avant d'aller en base : MariaDB ne voit que du chiffré. Chaque chiffré est lié à son contexte (table, identifiant) : on ne peut pas le recopier sur une autre ligne.
+- Le mot de passe maître n'est jamais stocké, même haché : une valeur connue chiffrée sert à le vérifier.
+- Le coffre se verrouille après X minutes d'inactivité (`[vault] lock_after_minutes`) ou à la demande ; la clé est alors effacée de la mémoire.
+- Le fichier local ne garde le mot de passe MariaDB et la clé WireGuard que chiffrés, avec son propre sel.
 - Aucun secret en clair dans le code, les logs ou la base.
