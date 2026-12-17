@@ -122,6 +122,33 @@ impl Db {
         Ok(())
     }
 
+    /// Remonte (`delta = -1`) ou descend (`delta = 1`) une catégorie parmi
+    /// ses sœurs, en renumérotant les positions.
+    pub async fn shift_category(&self, id: Id, delta: i32) -> Result<()> {
+        let all = self.categories().await?;
+        let me = all
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| Error::NotFound(format!("catégorie {id}")))?;
+        let mut siblings: Vec<&Category> =
+            all.iter().filter(|c| c.parent_id == me.parent_id).collect();
+        siblings.sort_by(|a, b| (a.position, &a.name).cmp(&(b.position, &b.name)));
+        let idx = siblings.iter().position(|c| c.id == id).unwrap_or(0) as i32;
+        let target = (idx + delta).clamp(0, siblings.len() as i32 - 1) as usize;
+        let moved = siblings.remove(idx as usize);
+        siblings.insert(target, moved);
+        let mut tx = self.pool().begin().await?;
+        for (pos, c) in siblings.iter().enumerate() {
+            sqlx::query("UPDATE categories SET position = ? WHERE id = ?")
+                .bind(pos as i32)
+                .bind(c.id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Supprime une catégorie et ses sous-catégories. Les hôtes qu'elles
     /// contenaient restent, sans catégorie.
     pub async fn delete_category(&self, id: Id) -> Result<()> {
@@ -165,6 +192,17 @@ mod tests {
             db.category(reseau.id).await.unwrap().parent_id,
             Some(vps.id)
         );
+
+        db.shift_category(vps.id, -1).await.unwrap();
+        let roots: Vec<String> = db
+            .categories()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.parent_id.is_none())
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(roots, ["VPS clients", "Homelab"]);
 
         db.delete_category(vps.id).await.unwrap();
         assert_eq!(db.categories().await.unwrap().len(), 1);
