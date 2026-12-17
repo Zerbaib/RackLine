@@ -15,7 +15,7 @@
 | Base MariaDB (schéma, migrations) | ✅ |
 | Arborescence de catégories | ✅ |
 | TUI : arbre, fiche, recherche, formulaires, coffre, réglages | ✅ |
-| GUI (Tauri + xterm.js) | ⏳ |
+| GUI (Tauri + xterm.js) : arbre, fiche, onglets, coffre, réglages | ✅ |
 | Client SSH intégré, onglets, vérification des empreintes | ⏳ |
 | Métriques sans agent (Linux, Proxmox, RouterOS) | ⏳ |
 | Tunnel WireGuard intégré (optionnel) | ⏳ |
@@ -30,11 +30,13 @@ Workspace Cargo en Rust :
 |---|---|
 | `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, arborescence, espace de travail, (tunnel, SSH, métriques à venir) |
 | `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal |
+| `crates/gui` (`rackline-gui`) | Binaire `rackline-gui` : l'interface graphique (Tauri 2, xterm.js) |
 
 ## Installation
 
 ```sh
 cargo install --path crates/tui      # installe rackline et rl
+cargo install --path crates/gui      # installe rackline-gui
 rackline                             # premier lancement : assistant de configuration
 ```
 
@@ -81,6 +83,33 @@ Dans les formulaires : `Tab` / `↓` champ suivant, `←` `→` pour les listes 
 | Coffre | Réglages |
 |---|---|
 | ![Coffre](docs/captures/tui-coffre.png) | ![Réglages](docs/captures/tui-reglages.png) |
+
+## GUI
+
+La GUI (`rackline-gui`) reprend les mêmes données que la TUI, dans une fenêtre : arbre des hôtes à gauche (glisser-déposer pour déplacer un hôte), terminaux xterm.js en onglets au centre, fiche de l'hôte à droite. Elle se verrouille comme la TUI, après le même délai d'inactivité.
+
+| Raccourci | Action |
+|---|---|
+| `Ctrl+K` | Rechercher un hôte |
+| `Ctrl+L` | Verrouiller |
+| `Alt+N` | Nouvel hôte |
+| Double-clic | Ouvrir un onglet sur l'hôte |
+
+![GUI](docs/captures/gui-principal.png)
+
+| Verrouillage | Ajout d'un hôte |
+|---|---|
+| ![Verrouillage](docs/captures/gui-verrou.png) | ![Ajout](docs/captures/gui-hote.png) |
+
+| Coffre | Réglages |
+|---|---|
+| ![Coffre](docs/captures/gui-coffre.png) | ![Réglages](docs/captures/gui-reglages.png) |
+
+Sous Linux, la compilation demande WebKitGTK :
+
+```sh
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libsoup-3.0-dev
+```
 
 ## Configuration locale
 
@@ -152,7 +181,7 @@ cargo install cargo-llvm-cov
 cargo llvm-cov --workspace --summary-only --ignore-filename-regex '(main\.rs|testing\.rs)$'
 ```
 
-La TUI est testée sur un terminal virtuel (`ratatui::backend::TestBackend`) avec des scénarios clavier complets. La CI (job **Build et tests**) compile tout le workspace, vérifie le formatage et clippy, lance les tests avec une MariaDB de test et échoue sous 95 % de couverture. Une PR vers `main` ne peut être mergée que si ce job est vert.
+La TUI est testée sur un terminal virtuel (`ratatui::backend::TestBackend`) avec des scénarios clavier complets. La logique de la GUI est dans `crates/gui/src/api.rs`, testée sans fenêtre ; `main.rs` ne fait que relier les commandes Tauri. La CI (job **Build et tests**) compile tout le workspace, vérifie le formatage et clippy, lance les tests avec une MariaDB de test et échoue sous 95 % de couverture. Une PR vers `main` ne peut être mergée que si ce job est vert.
 
 ## Sécurité
 

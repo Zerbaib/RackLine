@@ -35,7 +35,7 @@ pub enum Error {
     BadPassword,
 
     /// Le coffre est verrouillé.
-    #[error("coffre verrouillé : lancez `rackline unlock`")]
+    #[error("coffre verrouillé : saisissez le mot de passe maître")]
     Locked,
 
     /// Donnée invalide fournie par l'utilisateur.
