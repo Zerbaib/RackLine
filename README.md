@@ -10,7 +10,7 @@
 |---|---|
 | Modèle de données et configuration locale | ✅ |
 | Coffre chiffré (Argon2id + XChaCha20-Poly1305) | ✅ |
-| Base MariaDB (schéma, migrations) | ⏳ |
+| Base MariaDB (schéma, migrations) | ✅ |
 | Arborescence de catégories | ⏳ |
 | Client SSH intégré, vérification des empreintes | ⏳ |
 | CLI `rackline …` | ⏳ |
@@ -55,12 +55,41 @@ lock_after_minutes = 15
 
 Le fichier est écrit avec les droits `0600`. Il ne contient aucun secret en clair.
 
-## Compiler
+## Base MariaDB
+
+Rackline crée lui-même ses tables au premier lancement (migrations embarquées dans `crates/core/migrations`). Il suffit d'une base vide et d'un utilisateur :
+
+```sql
+CREATE DATABASE rackline CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'rackline'@'%' IDENTIFIED BY 'un-mot-de-passe-solide';
+GRANT ALL PRIVILEGES ON rackline.* TO 'rackline'@'%';
+```
+
+| Table | Contenu |
+|---|---|
+| `vault_meta` | Sel Argon2, paramètres, valeur de vérification du mot de passe maître |
+| `categories` | Arborescence (id, parent, nom, ordre) |
+| `hosts` | Hôtes : adresse, port, type, identifiant, clé, profil WireGuard, notes |
+| `credentials` | Utilisateur + mot de passe **chiffré** |
+| `ssh_keys` | Clé publique + clé privée **chiffrée** |
+| `wg_profiles` | Profils WireGuard, clé privée **chiffrée** |
+| `known_hosts` | Empreintes des clés d'hôtes SSH |
+
+## Compiler et tester
 
 ```sh
 cargo build --release
 cargo test
 ```
+
+Les tests MariaDB ne tournent que si `RACKLINE_TEST_DB_URL` est défini. Chaque test crée sa propre base `rackline_t_*` :
+
+```sh
+export RACKLINE_TEST_DB_URL=mysql://rackline:motdepasse@127.0.0.1:3306
+cargo test
+```
+
+La CI (job **Build et tests**) compile tout le workspace, vérifie le formatage et clippy, et lance les tests avec une MariaDB de test. Une PR vers `main` ne peut être mergée que si ce job est vert.
 
 ## Sécurité
 

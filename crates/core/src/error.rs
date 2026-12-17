@@ -18,6 +18,10 @@ pub enum Error {
     #[error("configuration : {0}")]
     Config(String),
 
+    /// Erreur MariaDB.
+    #[error("base de données : {0}")]
+    Db(String),
+
     /// Élément introuvable (hôte, catégorie, identifiant...).
     #[error("introuvable : {0}")]
     NotFound(String),
