@@ -65,7 +65,7 @@ impl Tree {
                 .filter(|h| h.category_id == Some(c.id))
                 .cloned()
                 .collect();
-            hs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            hs.sort_by_key(|a| a.name.to_lowercase());
             CategoryNode {
                 category: c.clone(),
                 children,
@@ -86,7 +86,7 @@ impl Tree {
             .filter(|h| known(h.category_id).is_none())
             .cloned()
             .collect();
-        uncategorized.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        uncategorized.sort_by_key(|a| a.name.to_lowercase());
         Self {
             roots,
             uncategorized,
