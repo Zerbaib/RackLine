@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use rackline_core::config::Config;
 use rackline_core::model::{Host, HostKind, Id, NewHost};
+use rackline_core::poste::{Monitor, Snapshot};
 use rackline_core::tree::Tree;
 use rackline_core::workspace::Workspace;
 use rackline_core::{Error, Result};
@@ -19,6 +20,7 @@ use tokio::sync::Mutex;
 pub struct GuiState {
     pub config_path: PathBuf,
     inner: Mutex<Inner>,
+    monitor: Mutex<Monitor>,
 }
 
 struct Inner {
@@ -119,6 +121,7 @@ impl GuiState {
                 ws: None,
                 last_activity: Instant::now(),
             }),
+            monitor: Mutex::new(Monitor::new()),
         }
     }
 
@@ -209,6 +212,16 @@ impl GuiState {
     /// Verrouille : l'espace de travail et ses clés sont effacés.
     pub async fn lock(&self) {
         self.inner.lock().await.ws = None;
+    }
+
+    /// Métriques de ce poste. Comme le reste, masquées quand le coffre
+    /// est verrouillé. N'entre pas dans le délai d'inactivité : le
+    /// rafraîchissement automatique ne doit pas empêcher le verrouillage.
+    pub async fn poste(&self) -> Result<Snapshot> {
+        if self.inner.lock().await.ws.is_none() {
+            return Err(Error::Locked);
+        }
+        Ok(self.monitor.lock().await.refresh())
     }
 
     pub async fn tree(&self) -> Result<Tree> {
