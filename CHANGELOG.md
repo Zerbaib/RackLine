@@ -24,6 +24,13 @@ Chaque ligne suit le format `X) partie - description;` :
 +) coffre - verrouillage manuel et automatique après X minutes d'inactivité;
 +) coffre - clés et secrets effacés de la mémoire après usage (zeroize);
 +) config - mot de passe MariaDB et clé privée WireGuard chiffrés dans le fichier local;
++) base - connexion MariaDB avec sqlx, migrations embarquées appliquées au démarrage;
++) base - schéma initial : vault_meta, categories, hosts, credentials, ssh_keys, wg_profiles, known_hosts;
++) base - catégories : création, renommage, déplacement (boucles refusées), suppression en cascade;
++) base - hôtes : création, modification, déplacement, suppression, recherche par nom;
++) base - identifiants, clés SSH et profils WireGuard chiffrés avant l'écriture;
++) base - empreintes d'hôtes SSH avec détection d'un changement de clé;
 +) ci - fmt, clippy et tests à chaque push;
++) ci - job « Build et tests » avec une MariaDB de test, requis pour merger vers main;
 +) readme - présentation, architecture et configuration;
 ```
