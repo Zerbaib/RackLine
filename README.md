@@ -29,6 +29,7 @@
 | Commandes groupées : une commande sur plusieurs machines en parallèle (TUI et GUI) | ✅ |
 | Sauvegarde chiffrée `.rlbak` : export et restauration (fusion ou remplacement) | ✅ |
 | Releases automatiques : binaires et paquets Linux et Windows à chaque tag | ✅ |
+| Mode hors ligne : cache chiffré de la base pendant 30 min, alertes et nouvel essai automatique | ✅ |
 | Dépôt APT signé : mise à jour par `apt update && apt upgrade` | ✅ |
 
 Hôtes pris en charge : Linux (Debian, Ubuntu, AlmaLinux…), Proxmox, MikroTik RouterOS, Cisco IOS, SwOS.
@@ -39,7 +40,7 @@ Workspace Cargo en Rust :
 
 | Crate | Rôle |
 |---|---|
-| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, arborescence, espace de travail, métriques de ce poste, client SSH, SFTP, métriques des hôtes, tunnel WireGuard |
+| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, cache hors ligne, arborescence, espace de travail, métriques de ce poste, client SSH, SFTP, métriques des hôtes, tunnel WireGuard |
 | `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal |
 | `crates/gui` (`rackline-gui`) | Binaire `rackline-gui` : l'interface graphique (Tauri 2, xterm.js) |
 
@@ -164,6 +165,8 @@ Arbre des hôtes à gauche, onglets et fiche de l'hôte à droite, barre d'état
 | `I` | Importer des hôtes (`~/.ssh/config`, mRemoteNG) |
 | `B` | Sauvegarde chiffrée : exporter, restaurer |
 | `F5` | Recharger depuis la base |
+| `R` | Base hors ligne : réessayer tout de suite |
+| `J` | Journal de la base (chutes, fins de cache, retours) |
 | `m` | Relever les métriques de l'hôte |
 | `L` | Verrouiller le coffre |
 | `?` | Aide |
@@ -391,6 +394,17 @@ PublicKey = <clé publique affichée dans les réglages>
 AllowedIPs = 10.66.0.2/32
 ```
 
+## Mode hors ligne
+
+Si MariaDB ne répond plus, Rackline continue avec son cache au lieu de s'arrêter.
+
+- **Le cache :** une copie de la base (catégories, hôtes, identifiants, clés SSH, empreintes), rafraîchie chaque minute tant que la base répond. Elle est écrite à côté de la configuration (`cache.rlc`, droits `0600`), chiffrée avec la clé du coffre local ; les secrets y restent en plus chiffrés avec la clé de la base, comme dans MariaDB.
+- **Pendant 30 minutes** après le dernier contact avec la base : la liste des hôtes, les connexions SSH, le SFTP, les métriques et les commandes groupées marchent depuis le cache. Les modifications (ajout, édition, suppression, import, restauration) sont refusées. Une empreinte apprise pendant ce temps est gardée dans le cache.
+- **Nouvel essai :** toutes les 30 s tant que le cache est valide, puis toutes les 5 min une fois expiré. On peut réessayer tout de suite (`R` dans la TUI, « ↻ Réessayer » dans la GUI).
+- **Cache expiré :** la liste des hôtes disparaît et plus aucune connexion ne s'ouvre. Les sessions déjà ouvertes restent actives.
+- **Alertes :** une alerte s'affiche quand la base tombe, quand le cache expire et quand la base revient (le cache est alors resynchronisé). Un bandeau sous la barre du haut donne l'état et l'heure du prochain essai, et le journal (`J` dans la TUI, bouton « Journal » dans la GUI) garde l'historique.
+- **Au lancement :** si la base est déjà injoignable, le déverrouillage marche avec le cache s'il a moins de 30 minutes.
+
 ## Configuration locale
 
 Seul un petit fichier reste sur le poste : `~/.config/rackline/config.toml` sous Linux, `%APPDATA%\rackline\config.toml` sous Windows. L'option `--config` ou la variable `RACKLINE_CONFIG` permettent d'en utiliser un autre.
@@ -472,4 +486,5 @@ La TUI est testée sur un terminal virtuel (`ratatui::backend::TestBackend`) ave
 - Le fichier local ne garde le mot de passe MariaDB et la clé WireGuard que chiffrés, avec son propre sel.
 - Empreintes SSH vérifiées à chaque connexion (premier contact enregistré, changement de clé bloqué).
 - Sauvegardes `.rlbak` entièrement chiffrées avec leur propre mot de passe (Argon2id + XChaCha20-Poly1305) : les secrets n'y sont jamais en clair.
+- Le cache hors ligne (`cache.rlc`) est chiffré avec la clé du coffre local, et les secrets qu'il contient restent chiffrés avec la clé de la base.
 - Aucun secret en clair dans le code, les logs ou la base.

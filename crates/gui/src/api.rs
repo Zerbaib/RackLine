@@ -100,6 +100,20 @@ struct Inner {
     last_activity: Instant,
 }
 
+/// Liaison avec la base (mode hors ligne).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LinkView {
+    pub link: rackline_core::cache::LinkState,
+    /// Prochain essai (secondes Unix), hors ligne.
+    pub next_probe: Option<i64>,
+    /// Moment de la copie du cache.
+    pub cache_taken: i64,
+    pub now: i64,
+    /// Alertes nouvelles depuis le dernier appel.
+    pub alerts: Vec<rackline_core::cache::LinkEvent>,
+    pub journal: Vec<rackline_core::cache::LinkEvent>,
+}
+
 /// État global affiché dans la barre du haut.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Status {
@@ -250,6 +264,18 @@ impl GuiState {
         f(ws).await
     }
 
+    /// Comme `with_ws`, pour une modification : refusée hors ligne.
+    async fn with_ws_write<T>(
+        &self,
+        f: impl AsyncFnOnce(&mut Workspace) -> Result<T>,
+    ) -> Result<T> {
+        self.with_ws(async |ws| {
+            ws.writable()?;
+            f(ws).await
+        })
+        .await
+    }
+
     /// Force l'expiration (tests).
     #[cfg(test)]
     async fn expire(&self) {
@@ -263,7 +289,7 @@ impl GuiState {
             None => Config::load(&self.config_path).unwrap_or_default(),
         };
         let hosts = match &inner.ws {
-            Some(ws) => ws.db.hosts().await.map(|h| h.len()).unwrap_or(0),
+            Some(ws) => ws.hosts().await.map(|h| h.len()).unwrap_or(0),
             None => 0,
         };
         let tunnel = inner.ws.as_ref().and_then(Workspace::tunnel_status);
@@ -330,6 +356,60 @@ impl GuiState {
         self.inner.lock().await.ws = None;
     }
 
+    /// Suivi de la base : lance l'essai dû (sans garder le verrou pendant
+    /// le délai d'une base injoignable) et rend l'état et les alertes.
+    /// N'entre pas dans le délai d'inactivité.
+    pub async fn link(&self) -> Result<LinkView> {
+        self.link_with(false).await
+    }
+
+    /// Reteste la base tout de suite.
+    pub async fn link_retry(&self) -> Result<LinkView> {
+        self.link_with(true).await
+    }
+
+    async fn link_with(&self, force: bool) -> Result<LinkView> {
+        let result = if force {
+            let job = self
+                .inner
+                .lock()
+                .await
+                .ws
+                .as_ref()
+                .map(Workspace::probe_job);
+            match job {
+                Some(j) => Some(j.await),
+                None => return Err(Error::Locked),
+            }
+        } else {
+            let job = self
+                .inner
+                .lock()
+                .await
+                .ws
+                .as_ref()
+                .ok_or(Error::Locked)?
+                .probe_if_due();
+            match job {
+                Some(j) => Some(j.await),
+                None => None,
+            }
+        };
+        let inner = self.inner.lock().await;
+        let ws = inner.ws.as_ref().ok_or(Error::Locked)?;
+        if let Some(r) = result {
+            ws.probe_done(r);
+        }
+        Ok(LinkView {
+            link: ws.link_state(),
+            next_probe: ws.next_probe(),
+            cache_taken: ws.cache_taken(),
+            now: rackline_core::cache::now(),
+            alerts: ws.take_alerts(),
+            journal: ws.link_journal(),
+        })
+    }
+
     /// Métriques de ce poste. Comme le reste, masquées quand le coffre
     /// est verrouillé. N'entre pas dans le délai d'inactivité : le
     /// rafraîchissement automatique ne doit pas empêcher le verrouillage.
@@ -357,7 +437,7 @@ impl GuiState {
     ) -> Result<Opened> {
         let (shell, key) = self
             .with_ws(async |ws| {
-                let host = ws.db.host(host_id).await?;
+                let host = ws.host(host_id).await?;
                 ws.open_shell(&host, cols, rows).await
             })
             .await?;
@@ -420,7 +500,7 @@ impl GuiState {
     pub async fn sftp_open(&self, host_id: Id) -> Result<SftpOpened> {
         let (sftp, key) = self
             .with_ws(async |ws| {
-                let host = ws.db.host(host_id).await?;
+                let host = ws.host(host_id).await?;
                 ws.open_sftp(&host).await
             })
             .await?;
@@ -525,7 +605,7 @@ impl GuiState {
         }
         let batch = self
             .with_ws(async |ws| {
-                let all = ws.db.hosts().await?;
+                let all = ws.hosts().await?;
                 let hosts: Vec<Host> = all
                     .into_iter()
                     .filter(|h| host_ids.contains(&h.id))
@@ -635,7 +715,7 @@ impl GuiState {
     pub async fn host_metrics(&self, host_id: Id) -> Result<RemoteMetrics> {
         let job = self
             .with_ws(async |ws| {
-                let host = ws.db.host(host_id).await?;
+                let host = ws.host(host_id).await?;
                 ws.metrics_job(&host).await
             })
             .await?;
@@ -654,21 +734,20 @@ impl GuiState {
 
     pub async fn host_detail(&self, id: Id) -> Result<HostDetail> {
         self.with_ws(async |ws| {
-            let host = ws.db.host(id).await?;
+            let host = ws.host(id).await?;
             let tree = ws.tree().await?;
             let credential = match host.credential_id {
                 Some(c) => {
-                    let c = ws.db.credential(c).await?;
+                    let c = ws.credential(c).await?;
                     Some(format!("{} ({})", c.name, c.username))
                 }
                 None => None,
             };
             let ssh_key = match host.ssh_key_id {
-                Some(k) => Some(ws.db.ssh_key(k).await?.name),
+                Some(k) => Some(ws.ssh_key(k).await?.name),
                 None => None,
             };
             let fingerprints = ws
-                .db
                 .known_hosts(id)
                 .await?
                 .into_iter()
@@ -698,7 +777,7 @@ impl GuiState {
             wg_profile_id: None,
             notes: form.notes,
         };
-        self.with_ws(async |ws| match form.id {
+        self.with_ws_write(async |ws| match form.id {
             Some(id) => ws.db.update_host(id, &new).await,
             None => ws.db.create_host(&new).await,
         })
@@ -706,23 +785,24 @@ impl GuiState {
     }
 
     pub async fn delete_host(&self, id: Id) -> Result<()> {
-        self.with_ws(async |ws| ws.db.delete_host(id).await).await
+        self.with_ws_write(async |ws| ws.db.delete_host(id).await)
+            .await
     }
 
     pub async fn move_host(&self, id: Id, category_id: Option<Id>) -> Result<()> {
-        self.with_ws(async |ws| ws.db.move_host(id, category_id).await)
+        self.with_ws_write(async |ws| ws.db.move_host(id, category_id).await)
             .await
     }
 
     pub async fn create_category(&self, parent_id: Option<Id>, name: &str) -> Result<Id> {
-        self.with_ws(async |ws| Ok(ws.db.create_category(parent_id, name).await?.id))
+        self.with_ws_write(async |ws| Ok(ws.db.create_category(parent_id, name).await?.id))
             .await
     }
 
     pub async fn update_category(&self, id: Id, name: &str, parent_id: Option<Id>) -> Result<()> {
-        self.with_ws(async |ws| {
+        self.with_ws_write(async |ws| {
             ws.db.rename_category(id, name).await?;
-            if ws.db.category(id).await?.parent_id != parent_id {
+            if ws.category(id).await?.parent_id != parent_id {
                 ws.db.move_category(id, parent_id).await?;
             }
             Ok(())
@@ -731,12 +811,12 @@ impl GuiState {
     }
 
     pub async fn shift_category(&self, id: Id, delta: i32) -> Result<()> {
-        self.with_ws(async |ws| ws.db.shift_category(id, delta).await)
+        self.with_ws_write(async |ws| ws.db.shift_category(id, delta).await)
             .await
     }
 
     pub async fn delete_category(&self, id: Id) -> Result<()> {
-        self.with_ws(async |ws| ws.db.delete_category(id).await)
+        self.with_ws_write(async |ws| ws.db.delete_category(id).await)
             .await
     }
 
@@ -775,7 +855,7 @@ impl GuiState {
         if name.trim().is_empty() || username.trim().is_empty() {
             return Err(Error::Invalid("nom et utilisateur obligatoires".into()));
         }
-        self.with_ws(async |ws| {
+        self.with_ws_write(async |ws| {
             let key = ws.key().clone();
             ws.db
                 .create_credential(&key, name, username, password)
@@ -793,7 +873,7 @@ impl GuiState {
             .next()
             .unwrap_or("inconnu")
             .to_owned();
-        self.with_ws(async |ws| {
+        self.with_ws_write(async |ws| {
             let key = ws.key().clone();
             ws.db
                 .create_ssh_key(&key, name, &key_type, public.trim(), &private)
@@ -816,7 +896,7 @@ impl GuiState {
                 "aucun hôte SSH trouvé dans ce fichier".into(),
             ));
         }
-        self.with_ws(async |ws| ws.import_hosts(&hosts, category_id).await)
+        self.with_ws_write(async |ws| ws.import_hosts(&hosts, category_id).await)
             .await
     }
 
@@ -882,18 +962,18 @@ impl GuiState {
     ) -> Result<String> {
         let b = read_backup(path, password)?;
         let done = self
-            .with_ws(async |ws| ws.restore_backup(&b, mode).await)
+            .with_ws_write(async |ws| ws.restore_backup(&b, mode).await)
             .await?;
         Ok(done.summary())
     }
 
     pub async fn delete_credential(&self, id: Id) -> Result<()> {
-        self.with_ws(async |ws| ws.db.delete_credential(id).await)
+        self.with_ws_write(async |ws| ws.db.delete_credential(id).await)
             .await
     }
 
     pub async fn delete_key(&self, id: Id) -> Result<()> {
-        self.with_ws(async |ws| ws.db.delete_ssh_key(id).await)
+        self.with_ws_write(async |ws| ws.db.delete_ssh_key(id).await)
             .await
     }
 

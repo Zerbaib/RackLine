@@ -42,14 +42,39 @@ impl Db {
             .password(password)
             .database(name)
             .charset("utf8mb4");
-        let pool = MySqlPoolOptions::new()
-            .max_connections(4)
-            .acquire_timeout(std::time::Duration::from_secs(10))
-            .connect_with(opts)
-            .await?;
+        let pool = Self::options().connect_with(opts).await?;
         let db = Self { pool };
         db.migrate().await?;
         Ok(db)
+    }
+
+    /// Prépare la connexion sans joindre la base (lancement hors ligne) :
+    /// elle sera ouverte à la première requête.
+    pub fn lazy(host: &str, port: u16, user: &str, password: &str, name: &str) -> Self {
+        let opts = MySqlConnectOptions::new()
+            .host(host)
+            .port(port)
+            .username(user)
+            .password(password)
+            .database(name)
+            .charset("utf8mb4");
+        Self {
+            pool: Self::options().connect_lazy_with(opts),
+        }
+    }
+
+    /// Délai court : une base tombée doit être vue vite pour basculer sur
+    /// le cache.
+    fn options() -> MySqlPoolOptions {
+        MySqlPoolOptions::new()
+            .max_connections(4)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+    }
+
+    /// Vérifie que la base répond.
+    pub async fn ping(&self) -> Result<()> {
+        sqlx::query("SELECT 1").execute(self.pool()).await?;
+        Ok(())
     }
 
     /// Se connecte avec une URL `mysql://…` (tests, outils).
@@ -86,6 +111,11 @@ impl From<sqlx::Error> for Error {
     fn from(e: sqlx::Error) -> Self {
         match e {
             sqlx::Error::RowNotFound => Error::NotFound("ligne absente".into()),
+            sqlx::Error::Io(_)
+            | sqlx::Error::Tls(_)
+            | sqlx::Error::PoolTimedOut
+            | sqlx::Error::PoolClosed
+            | sqlx::Error::WorkerCrashed => Error::Offline(e.to_string()),
             other => Error::Db(other.to_string()),
         }
     }
@@ -202,9 +232,17 @@ mod more_tests {
             Error::from(sqlx::Error::RowNotFound),
             Error::NotFound(_)
         ));
-        assert!(matches!(Error::from(sqlx::Error::PoolClosed), Error::Db(_)));
+        assert!(matches!(
+            Error::from(sqlx::Error::PoolClosed),
+            Error::Offline(_)
+        ));
+        assert!(matches!(
+            Error::from(sqlx::Error::Protocol("x".into())),
+            Error::Db(_)
+        ));
         db.close().await;
-        assert!(db.hosts().await.is_err());
+        assert!(matches!(db.hosts().await, Err(Error::Offline(_))));
+        assert!(matches!(db.ping().await, Err(Error::Offline(_))));
     }
 
     #[tokio::test]

@@ -708,3 +708,45 @@ async fn sauvegarde_chiffree() {
     assert!(s.backup_info().await.is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn mode_hors_ligne() {
+    use rackline_core::cache::{CACHE_TTL, EventKind, Link, LinkState, now};
+    let dir = testing::temp_dir("gui-link");
+    let locked = GuiState::new(dir.join("config.toml"));
+    assert!(matches!(locked.link().await, Err(Error::Locked)));
+    assert!(matches!(locked.link_retry().await, Err(Error::Locked)));
+    let Some(s) = state().await else { return };
+    let h = s.save_host(host_form("web", None)).await.unwrap();
+    let v = s.link_retry().await.unwrap();
+    assert!(v.link.is_online() && v.alerts.is_empty() && v.next_probe.is_none());
+    assert!(v.cache_taken > 0 && v.now >= v.cache_taken);
+    // La base tombe : lectures depuis le cache, modifications refusées.
+    s.inner.lock().await.ws.as_ref().unwrap().db.close().await;
+    assert_eq!(s.tree().await.unwrap().uncategorized.len(), 1);
+    assert_eq!(s.host_detail(h.id).await.unwrap().host.name, "web");
+    let v = s.link().await.unwrap();
+    assert!(matches!(v.link, LinkState::Cached { .. }));
+    assert_eq!(v.alerts.len(), 1);
+    assert_eq!(v.alerts[0].kind, EventKind::Down);
+    assert!(v.next_probe.is_some());
+    assert!(matches!(
+        s.save_host(host_form("db", None)).await,
+        Err(Error::Offline(_))
+    ));
+    assert!(matches!(s.delete_host(h.id).await, Err(Error::Offline(_))));
+    let v = s.link_retry().await.unwrap();
+    assert!(v.alerts.is_empty() && v.journal.len() == 1);
+    // Cache expiré.
+    let n = now();
+    s.inner
+        .lock()
+        .await
+        .ws
+        .as_ref()
+        .unwrap()
+        .set_link(Link::offline(n, n - CACHE_TTL - 1, "x"));
+    let v = s.link().await.unwrap();
+    assert!(matches!(v.link, LinkState::Expired { .. }));
+    assert!(matches!(s.tree().await, Err(Error::Offline(_))));
+}
