@@ -642,3 +642,64 @@ async fn commandes_groupees() {
         Err(Error::Locked)
     ));
 }
+
+#[tokio::test]
+async fn sauvegarde_chiffree() {
+    use rackline_core::backup::{Contents, Mode};
+    let Some(s) = state().await else { return };
+    let dir = testing::temp_dir("gui-rlbak");
+    std::fs::create_dir_all(&dir).unwrap();
+    *s.download_dir.lock().unwrap() = dir.clone();
+    s.save_host(host_form("bak1", None)).await.unwrap();
+
+    let info = s.backup_info().await.unwrap();
+    assert_eq!(info.counts.hosts, 1);
+    assert!(info.default_path.ends_with(".rlbak"));
+    assert!(info.default_path.starts_with(&dir.display().to_string()));
+
+    assert!(
+        s.backup_export("  ", Contents::ALL, "mot-de-passe")
+            .await
+            .is_err()
+    );
+    let path = info.default_path.clone();
+    let summary = s
+        .backup_export(&path, Contents::ALL, "mot-de-passe")
+        .await
+        .unwrap();
+    assert_eq!(summary, "1 hôte");
+
+    assert!(
+        s.backup_inspect("", "mot-de-passe", Mode::Merge)
+            .await
+            .is_err()
+    );
+    assert!(
+        s.backup_inspect(&path, "mauvais", Mode::Merge)
+            .await
+            .is_err()
+    );
+    let p = s
+        .backup_inspect(&path, "mot-de-passe", Mode::Merge)
+        .await
+        .unwrap();
+    assert_eq!(p.contents, "1 hôte");
+    assert_eq!(p.preview, "1 hôte déjà présent, laissé tel quel");
+    assert!(!p.origin.is_empty() && p.created.contains(" à "));
+
+    let done = s
+        .backup_restore(&path, "mot-de-passe", Mode::Replace)
+        .await
+        .unwrap();
+    assert_eq!(done, "existant remplacé : 1 hôte · + 1 hôte");
+    assert!(
+        s.backup_restore(&path, "mauvais", Mode::Merge)
+            .await
+            .is_err()
+    );
+
+    // Coffre verrouillé : refusé.
+    s.lock().await;
+    assert!(s.backup_info().await.is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
