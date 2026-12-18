@@ -10,7 +10,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use super::app::{App, Item, Mode};
+use super::app::{App, HostMetrics, Item, Mode};
 use super::*;
 
 const MASTER: &str = "maitre-de-test";
@@ -897,4 +897,61 @@ fn rendu_vt100() {
             .modifier
             .contains(ratatui::style::Modifier::REVERSED)
     );
+}
+
+#[tokio::test]
+async fn metriques_d_un_hote() {
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    let h = ssh_host(&mut app, &srv).await;
+    assert!(draw(&app).contains("Relevé sans agent en cours"));
+    app.request_metrics(false).await;
+    assert!(matches!(app.metrics.get(&h.id), Some(HostMetrics::Loading)));
+    // Déjà en cours : pas de second relevé.
+    app.request_metrics(true).await;
+    for _ in 0..250 {
+        if app.pump_metrics() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let s = draw(&app);
+    for txt in [
+        "Proxmox VE 8.3.2",
+        "Debian GNU/Linux 12",
+        "12 j 4 h",
+        "48 °C",
+        "relevé il y a",
+    ] {
+        assert!(s.contains(txt), "{txt} absent :\n{s}");
+    }
+    // Récent : pas de nouveau relevé ; m force.
+    app.request_metrics(false).await;
+    assert!(matches!(
+        app.metrics.get(&h.id),
+        Some(HostMetrics::Ready(..))
+    ));
+    press(&mut app, &[k(KeyCode::Char('m'))]).await;
+    assert!(matches!(app.metrics.get(&h.id), Some(HostMetrics::Loading)));
+
+    // Hôte sans identifiant : échec immédiat, affiché en rouge.
+    let bare = app
+        .ws
+        .db
+        .create_host(&rackline_core::model::NewHost {
+            name: "nu".into(),
+            address: "127.0.0.1".into(),
+            port: 22,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    app.reload().await.unwrap();
+    app.selected = app
+        .items
+        .iter()
+        .position(|i| matches!(i, Item::Host { host, .. } if host.id == bare.id))
+        .unwrap();
+    app.request_metrics(false).await;
+    assert!(draw(&app).contains("Relevé impossible"));
 }

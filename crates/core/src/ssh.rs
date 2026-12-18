@@ -150,15 +150,9 @@ fn ssh_err(e: impl std::fmt::Display) -> Error {
     Error::Ssh(e.to_string())
 }
 
-/// Se connecte, vérifie la clé de l'hôte, s'authentifie et ouvre un shell
-/// avec un pseudo-terminal `cols`×`rows`. Rend aussi la clé présentée,
-/// pour l'enregistrer au premier contact.
-pub async fn open_shell(
-    target: &Target,
-    known: &[HostKey],
-    cols: u16,
-    rows: u16,
-) -> Result<(Shell, HostKey)> {
+/// Se connecte, vérifie la clé de l'hôte et s'authentifie. Rend la
+/// session et la clé présentée (à enregistrer au premier contact).
+async fn connect(target: &Target, known: &[HostKey]) -> Result<(client::Handle<Handler>, HostKey)> {
     let seen = Arc::new(Mutex::new(None));
     let handler = Handler {
         known: known.to_vec(),
@@ -227,6 +221,38 @@ pub async fn open_shell(
         )));
     }
 
+    Ok((session, presented))
+}
+
+/// Exécute une commande et rend sa sortie standard (sans pseudo-terminal).
+pub async fn exec(target: &Target, known: &[HostKey], command: &str) -> Result<(String, HostKey)> {
+    let (session, presented) = connect(target, known).await?;
+    let mut channel = session.channel_open_session().await.map_err(ssh_err)?;
+    channel.exec(true, command).await.map_err(ssh_err)?;
+    let mut out = Vec::new();
+    while let Some(msg) = channel.wait().await {
+        match msg {
+            ChannelMsg::Data { data } => out.extend_from_slice(&data),
+            ChannelMsg::Eof | ChannelMsg::Close => break,
+            _ => {}
+        }
+    }
+    let _ = session
+        .disconnect(Disconnect::ByApplication, "", "fr")
+        .await;
+    Ok((String::from_utf8_lossy(&out).into_owned(), presented))
+}
+
+/// Se connecte, vérifie la clé de l'hôte, s'authentifie et ouvre un shell
+/// avec un pseudo-terminal `cols`×`rows`. Rend aussi la clé présentée,
+/// pour l'enregistrer au premier contact.
+pub async fn open_shell(
+    target: &Target,
+    known: &[HostKey],
+    cols: u16,
+    rows: u16,
+) -> Result<(Shell, HostKey)> {
+    let (session, presented) = connect(target, known).await?;
     let mut channel = session.channel_open_session().await.map_err(ssh_err)?;
     channel
         .request_pty(false, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])
