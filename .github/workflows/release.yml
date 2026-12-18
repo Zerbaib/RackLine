@@ -144,8 +144,14 @@ jobs:
         working-directory: dist
         run: sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Release GitHub
-        run: >-
-          gh release create "$GITHUB_REF_NAME" dist/*
-          --title "Rackline $GITHUB_REF_NAME"
-          --notes-file notes.md
-          --verify-tag
+        # Une release déjà créée à la main pour ce tag est complétée
+        # (fichiers remplacés, note et titre mis à jour) au lieu d'échouer.
+        run: |
+          title="Rackline ${GITHUB_REF_NAME#v}"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$title" \
+              --notes-file notes.md --verify-tag
+          fi
