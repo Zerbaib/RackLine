@@ -139,10 +139,10 @@ pub enum Confirm {
     DeleteKey(Id),
 }
 
-/// Onglet de session (les sessions SSH arrivent avec le client SSH).
-#[derive(Debug, Clone)]
+/// Onglet : l'accueil (sans session) ou une session SSH.
 pub struct Tab {
     pub title: String,
+    pub term: Option<super::term::Term>,
 }
 
 pub struct App {
@@ -171,6 +171,8 @@ pub struct App {
     pub poste_at: Instant,
     /// Débit descendant total des 30 derniers relevés (sparkline).
     pub rx_history: VecDeque<u64>,
+    /// Taille de la zone de terminal (colonnes, lignes).
+    pub term_size: (u16, u16),
 }
 
 impl App {
@@ -186,7 +188,9 @@ impl App {
             mode: Mode::Normal,
             tabs: vec![Tab {
                 title: "Accueil".into(),
+                term: None,
             }],
+            term_size: (80, 24),
             active_tab: 0,
             status: "Prêt. ? pour l'aide.".into(),
             last_activity: Instant::now(),
@@ -204,6 +208,68 @@ impl App {
         app.reload().await?;
         app.select_first_host();
         Ok(app)
+    }
+
+    /// Ouvre une session SSH sur l'hôte dans un nouvel onglet.
+    pub async fn open_session(&mut self, host: Host) {
+        let (cols, rows) = self.term_size;
+        match self.ws.open_shell(&host, cols, rows).await {
+            Ok((shell, new_key)) => {
+                self.tabs.push(Tab {
+                    title: host.name.clone(),
+                    term: Some(super::term::Term::new(shell, cols, rows)),
+                });
+                self.active_tab = self.tabs.len() - 1;
+                self.status = match new_key {
+                    Some(k) => format!(
+                        "{} : première connexion, empreinte enregistrée ({} {}).",
+                        host.name, k.key_type, k.fingerprint
+                    ),
+                    None => format!("Connecté à {}. Alt+1 : retour à l'arbre.", host.name),
+                };
+            }
+            Err(e) => self.status = format!("{} : {e}", host.name),
+        }
+    }
+
+    /// Lit la sortie des sessions. Rend `true` si un écran a changé.
+    pub fn pump_sessions(&mut self) -> bool {
+        let mut changed = false;
+        for t in &mut self.tabs {
+            if let Some(term) = &mut t.term {
+                let was_alive = term.alive();
+                changed |= term.pump();
+                if was_alive && !term.alive() {
+                    self.status = format!(
+                        "{} : {}. w ferme l'onglet.",
+                        t.title,
+                        term.ended.as_deref().unwrap_or("")
+                    );
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn has_live_sessions(&self) -> bool {
+        self.tabs
+            .iter()
+            .any(|t| t.term.as_ref().is_some_and(|t| t.alive()))
+    }
+
+    /// Adapte toutes les sessions à la taille de la zone de terminal.
+    pub fn resize_terms(&mut self, cols: u16, rows: u16) {
+        self.term_size = (cols.max(1), rows.max(1));
+        for t in &mut self.tabs {
+            if let Some(term) = &mut t.term {
+                term.resize(cols, rows);
+            }
+        }
+    }
+
+    /// Session de l'onglet actif, si elle est ouverte.
+    pub fn active_term(&self) -> Option<&super::term::Term> {
+        self.tabs.get(self.active_tab).and_then(|t| t.term.as_ref())
     }
 
     /// Nouveau relevé des métriques de ce poste.

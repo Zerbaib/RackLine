@@ -9,7 +9,7 @@ edition = "2024"
 license = "MIT"
 authors = ["Hugo Hennetin <Zerbaib>"]
 repository = "https://github.com/Zerbaib/RackLine"
-rust-version = "1.85"
+rust-version = "1.89"
 
 [workspace.dependencies]
 rackline-core = { path = "crates/core" }

@@ -17,7 +17,7 @@
 | TUI : arbre, fiche, recherche, formulaires, coffre, réglages | ✅ |
 | GUI (Tauri + xterm.js) : arbre, fiche, onglets, coffre, réglages | ✅ |
 | Ce poste : métriques de la machine qui fait tourner Rackline (Linux, Windows) | ✅ |
-| Client SSH intégré, onglets, vérification des empreintes | ⏳ |
+| Client SSH intégré, onglets, vérification des empreintes | ✅ |
 | Métriques sans agent (Linux, Proxmox, RouterOS) | ⏳ |
 | Tunnel WireGuard intégré (optionnel) | ⏳ |
 
@@ -58,9 +58,10 @@ Arbre des hôtes à gauche, onglets et fiche de l'hôte à droite, barre d'état
 | `↑` `↓` / `j` `k` | Se déplacer |
 | `h` | Aller sur « Ce poste » |
 | `↵` | Connecter l'hôte (onglet SSH) / replier une catégorie |
-| `t` | Nouvel onglet |
-| `Alt+1..9` | Aller à l'onglet |
-| `w` | Fermer l'onglet |
+| `t` | Nouvelle session sur l'hôte |
+| `Alt+1..9` | Aller à l'onglet (`Alt+1` : retour à l'arbre) |
+| `w` | Fermer l'onglet d'une session terminée |
+| `Alt+X` | Fermer la session active |
 | `espace` | Replier / déplier une catégorie |
 | `/` | Chercher (nom, IP, type, notes) |
 | `a` | Ajouter un hôte (dans la catégorie sélectionnée) |
@@ -86,6 +87,19 @@ Dans les formulaires : `Tab` / `↓` champ suivant, `←` `→` pour les listes 
 |---|---|
 | ![Coffre](docs/captures/tui-coffre.png) | ![Réglages](docs/captures/tui-reglages.png) |
 
+## Sessions SSH
+
+`↵` (TUI) ou un double-clic (GUI) ouvre une session SSH dans un nouvel onglet. Le client est intégré (russh) : pas besoin d'OpenSSH sur le poste, sous Linux comme sous Windows.
+
+- **Authentification :** la clé SSH de la fiche d'abord, puis le mot de passe de l'identifiant. L'utilisateur est celui de l'identifiant (`root` sans identifiant).
+- **Empreintes :** à la première connexion, l'empreinte de l'hôte (`SHA256:…`) est enregistrée en base et affichée. Ensuite, une empreinte différente bloque la connexion. Si l'hôte a été réinstallé, on oublie l'ancienne empreinte (bouton « Oublier l'empreinte » dans la fiche GUI) puis on se reconnecte.
+- **Terminal :** pseudo-terminal `xterm-256color`, couleurs, taille suivie quand la fenêtre change. Dans la TUI, toutes les touches vont au shell sauf `Alt+1..9` (onglets) et `Alt+X` (fermer).
+- **Verrouillage :** les sessions déjà ouvertes restent actives ; on ne peut plus en ouvrir sans déverrouiller.
+
+| TUI | GUI |
+|---|---|
+| ![Session SSH dans la TUI](docs/captures/tui-ssh.png) | ![Session SSH dans la GUI](docs/captures/gui-ssh.png) |
+
 ## Ce poste
 
 « Ce poste » est la machine qui fait tourner Rackline. Il est toujours en tête de l'arbre, son résumé (CPU, RAM, température) reste dans la barre du haut, et son panneau détaille :
@@ -107,10 +121,11 @@ La GUI (`rackline-gui`) reprend les mêmes données que la TUI, dans une fenêtr
 
 | Raccourci | Action |
 |---|---|
-| `Ctrl+K` | Rechercher un hôte |
-| `Ctrl+L` | Verrouiller |
+| `Ctrl+K` | Rechercher un hôte (`Ctrl+Maj+K` depuis un terminal) |
+| `Ctrl+L` | Verrouiller (`Ctrl+Maj+L` depuis un terminal) |
 | `Alt+N` | Nouvel hôte |
-| Double-clic | Ouvrir un onglet sur l'hôte |
+| Double-clic | Ouvrir une session SSH sur l'hôte |
+| `Entrée` | Se reconnecter dans un onglet fermé |
 
 ![GUI](docs/captures/gui-principal.png)
 
@@ -207,4 +222,5 @@ La TUI est testée sur un terminal virtuel (`ratatui::backend::TestBackend`) ave
 - Le mot de passe maître n'est jamais stocké, même haché : une valeur connue chiffrée sert à le vérifier.
 - Le coffre se verrouille après X minutes d'inactivité ou avec `L` ; la clé est alors effacée de la mémoire. Il faut le déverrouiller pour tout : liste des hôtes comme nouvelles connexions. Les sessions SSH déjà ouvertes restent actives.
 - Le fichier local ne garde le mot de passe MariaDB et la clé WireGuard que chiffrés, avec son propre sel.
+- Empreintes SSH vérifiées à chaque connexion (premier contact enregistré, changement de clé bloqué).
 - Aucun secret en clair dans le code, les logs ou la base.

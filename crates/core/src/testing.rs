@@ -106,6 +106,151 @@ pub fn temp_dir(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("rackline-{tag}-{id}"))
 }
 
+/// Paire de clés Ed25519 jetable, au format OpenSSH.
+pub fn ed25519_key() -> russh::keys::PrivateKey {
+    let seed = crate::vault::random_bytes::<32>().expect("aléa");
+    russh::keys::PrivateKey::from(russh::keys::ssh_key::private::Ed25519Keypair::from_seed(
+        &seed,
+    ))
+}
+
+/// Texte OpenSSH d'une clé privée.
+pub fn openssh_pem(key: &russh::keys::PrivateKey) -> zeroize::Zeroizing<String> {
+    key.to_openssh(russh::keys::ssh_key::LineEnding::LF)
+        .expect("encodage OpenSSH")
+}
+
+/// Serveur SSH de test (en mémoire, port local aléatoire).
+///
+/// Accepte `admin` / `secret` et la clé [`TestSsh::client_key`]. Le shell
+/// dit bonjour, renvoie ce qu'il reçoit, annonce les changements de
+/// taille et se ferme sur `exit`.
+pub struct TestSsh {
+    pub port: u16,
+    pub host_key: crate::ssh::HostKey,
+    pub client_key: zeroize::Zeroizing<String>,
+}
+
+pub const SSH_USER: &str = "admin";
+pub const SSH_PASSWORD: &str = "secret";
+
+#[derive(Clone)]
+struct SshServer {
+    client_key: russh::keys::PublicKey,
+}
+
+impl russh::server::Handler for SshServer {
+    type Error = russh::Error;
+
+    async fn auth_password(
+        &mut self,
+        user: &str,
+        password: &str,
+    ) -> Result<russh::server::Auth, Self::Error> {
+        Ok(if user == SSH_USER && password == SSH_PASSWORD {
+            russh::server::Auth::Accept
+        } else {
+            russh::server::Auth::reject()
+        })
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: russh::server::VerifiedPublicKey<'_>,
+    ) -> Result<russh::server::Auth, Self::Error> {
+        Ok(if user == SSH_USER && key.public_key == &self.client_key {
+            russh::server::Auth::Accept
+        } else {
+            russh::server::Auth::reject()
+        })
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _channel: russh::Channel<russh::server::Msg>,
+        reply: russh::server::ChannelOpenHandle,
+        _session: &mut russh::server::Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn shell_request(
+        &mut self,
+        channel: russh::ChannelId,
+        session: &mut russh::server::Session,
+    ) -> Result<(), Self::Error> {
+        session.data(channel, &b"bienvenue sur test\r\n"[..])?;
+        Ok(())
+    }
+
+    async fn window_change_request(
+        &mut self,
+        channel: russh::ChannelId,
+        cols: u32,
+        rows: u32,
+        _pw: u32,
+        _ph: u32,
+        session: &mut russh::server::Session,
+    ) -> Result<(), Self::Error> {
+        session.data(channel, format!("taille {cols}x{rows}\r\n").into_bytes())?;
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: russh::ChannelId,
+        data: &[u8],
+        session: &mut russh::server::Session,
+    ) -> Result<(), Self::Error> {
+        if data.starts_with(b"exit") {
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+        } else {
+            session.data(channel, data.to_vec())?;
+        }
+        Ok(())
+    }
+}
+
+/// Démarre un serveur SSH de test.
+pub async fn ssh_server() -> TestSsh {
+    use std::sync::Arc;
+    let host = ed25519_key();
+    let client = ed25519_key();
+    let host_key = crate::ssh::host_key(&host.public_key().clone().into());
+    let config = Arc::new(russh::server::Config {
+        keys: vec![host],
+        auth_rejection_time: std::time::Duration::from_millis(1),
+        auth_rejection_time_initial: Some(std::time::Duration::ZERO),
+        ..Default::default()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("port local");
+    let port = listener.local_addr().expect("adresse").port();
+    let handler = SshServer {
+        client_key: client.public_key().clone(),
+    };
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (config, handler) = (config.clone(), handler.clone());
+            tokio::spawn(async move {
+                if let Ok(s) = russh::server::run_stream(config, stream, handler).await {
+                    let _ = s.await;
+                }
+            });
+        }
+    });
+    TestSsh {
+        port,
+        host_key,
+        client_key: openssh_pem(&client),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

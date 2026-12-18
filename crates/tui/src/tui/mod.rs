@@ -4,6 +4,7 @@
 //! de l'hôte à droite, barre d'état en bas.
 
 mod app;
+mod term;
 mod ui;
 
 #[cfg(test)]
@@ -19,9 +20,10 @@ use rackline_core::workspace::Workspace;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::Rect;
 use zeroize::Zeroizing;
 
-use app::{App, Confirm, Field, Form, FormKind, Item, Mode, Tab, VaultEntry};
+use app::{App, Confirm, Field, Form, FormKind, Item, Mode, VaultEntry};
 
 /// Source d'événements clavier : le vrai terminal, ou un script en test.
 pub trait Events {
@@ -67,6 +69,7 @@ async fn main_loop<B: Backend>(
             None => return Ok(()),
         }
     };
+    let mut sessions: Vec<app::Tab> = Vec::new();
     loop {
         let w = match ws.take() {
             Some(w) => w,
@@ -76,11 +79,17 @@ async fn main_loop<B: Backend>(
             },
         };
         let mut app = App::new(w).await?;
+        // Les sessions ouvertes survivent au verrouillage.
+        if !sessions.is_empty() {
+            app.tabs.append(&mut sessions);
+        }
         run_app(terminal, &mut app, events).await?;
         if app.quit {
             return Ok(());
         }
-        // Verrouillé : on oublie l'espace de travail (et donc les clés).
+        // Verrouillé : on oublie l'espace de travail (et donc les clés),
+        // mais on garde les sessions SSH déjà ouvertes.
+        sessions = app.tabs.drain(1..).collect();
         drop(app);
     }
 }
@@ -198,8 +207,13 @@ async fn run_app<B: Backend>(
         m => Some(Duration::from_secs(u64::from(m) * 60)),
     };
     while !app.quit && !app.locked {
+        let size = terminal.size()?;
+        let area = ui::term_area(Rect::new(0, 0, size.width, size.height));
+        app.resize_terms(area.width, area.height);
+        app.pump_sessions();
         terminal.draw(|f| ui::draw(f, app))?;
-        match events.next(Duration::from_millis(250))? {
+        let wait = if app.has_live_sessions() { 20 } else { 250 };
+        match events.next(Duration::from_millis(wait))? {
             None => {
                 if app.poste_at.elapsed() >= Duration::from_secs(2) {
                     app.refresh_poste();
@@ -352,13 +366,27 @@ fn form_key(form: &mut Form, k: KeyEvent) -> FormAction {
 }
 
 async fn normal_key(app: &mut App, k: KeyEvent) {
-    if k.modifiers.contains(KeyModifiers::ALT) {
-        if let KeyCode::Char(c @ '1'..='9') = k.code {
-            let i = c as usize - '1' as usize;
-            if i < app.tabs.len() {
-                app.active_tab = i;
-            }
+    let alt = k.modifiers.contains(KeyModifiers::ALT);
+    if alt && let KeyCode::Char(c @ '1'..='9') = k.code {
+        let i = c as usize - '1' as usize;
+        if i < app.tabs.len() {
+            app.active_tab = i;
         }
+        return;
+    }
+    // Onglet de session ouverte : les touches vont au shell, sauf Alt+X
+    // qui ferme la session.
+    if let Some(term) = app.active_term().filter(|t| t.alive()) {
+        if alt && k.code == KeyCode::Char('x') {
+            app.tabs.remove(app.active_tab);
+            app.active_tab -= 1;
+            app.status = "Session fermée.".into();
+        } else if let Some(bytes) = term::key_bytes(k) {
+            term.send(&bytes);
+        }
+        return;
+    }
+    if alt {
         return;
     }
     match k.code {
@@ -463,11 +491,8 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
         },
         KeyCode::Enter | KeyCode::Char('t') => {
             if let Some(h) = app.selected_host().cloned() {
-                app.tabs.push(Tab {
-                    title: h.name.clone(),
-                });
-                app.active_tab = app.tabs.len() - 1;
-                app.status = format!("Onglet {} ouvert (session SSH : à venir).", h.name);
+                app.status = format!("Connexion à {}…", h.name);
+                app.open_session(h).await;
             } else {
                 app.toggle_collapse();
             }
