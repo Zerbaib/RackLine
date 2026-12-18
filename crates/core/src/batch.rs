@@ -133,6 +133,108 @@ pub struct HostRun {
     pub output: String,
     pub started: Option<Instant>,
     pub duration: Option<Duration>,
+    /// Nettoyage de la sortie, d'un morceau reçu au suivant.
+    pub clean: Cleaner,
+}
+
+/// Rend affichable la sortie d'un programme écrite pour un terminal : les
+/// retours chariot (barres de progression d'apt, de wget…) réécrivent la
+/// ligne, les séquences d'échappement (couleurs, curseur) et les autres
+/// caractères de contrôle sont retirés. Une séquence ou un `\r\n` coupé
+/// entre deux morceaux est traité correctement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cleaner {
+    esc: Esc,
+    /// `\r` vu : la ligne sera réécrite par le prochain caractère imprimable.
+    cr: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Esc {
+    #[default]
+    None,
+    /// Après ESC.
+    Start,
+    /// ESC [ … jusqu'à la lettre finale.
+    Csi,
+    /// ESC ] … jusqu'à BEL ou ESC \.
+    Osc,
+    OscEnd,
+    /// ESC ( B et semblables : un caractère de plus à ignorer.
+    Charset,
+}
+
+impl Cleaner {
+    /// Ajoute `text` à `out`, nettoyé.
+    pub fn push(&mut self, out: &mut String, text: &str) {
+        for ch in text.chars() {
+            match self.esc {
+                Esc::Start => {
+                    self.esc = match ch {
+                        '[' => Esc::Csi,
+                        ']' => Esc::Osc,
+                        '(' | ')' | '*' | '+' | '#' | '%' => Esc::Charset,
+                        _ => Esc::None,
+                    };
+                    continue;
+                }
+                Esc::Csi => {
+                    if ('@'..='~').contains(&ch) {
+                        self.esc = Esc::None;
+                    }
+                    continue;
+                }
+                Esc::Osc => {
+                    match ch {
+                        '\x07' => self.esc = Esc::None,
+                        '\x1b' => self.esc = Esc::OscEnd,
+                        _ => {}
+                    }
+                    continue;
+                }
+                Esc::OscEnd => {
+                    self.esc = if ch == '\\' { Esc::None } else { Esc::Osc };
+                    continue;
+                }
+                Esc::Charset => {
+                    self.esc = Esc::None;
+                    continue;
+                }
+                Esc::None => {}
+            }
+            match ch {
+                '\x1b' => self.esc = Esc::Start,
+                '\r' => self.cr = true,
+                '\n' => {
+                    self.cr = false;
+                    out.push('\n');
+                }
+                '\x08' => {
+                    if !out.is_empty() && !out.ends_with('\n') {
+                        out.pop();
+                    }
+                }
+                '\t' => {
+                    self.rewrite(out);
+                    out.push_str("    ");
+                }
+                c if c.is_control() => {}
+                c => {
+                    self.rewrite(out);
+                    out.push(c);
+                }
+            }
+        }
+    }
+
+    /// Après un `\r` : efface la ligne en cours avant d'écrire.
+    fn rewrite(&mut self, out: &mut String) {
+        if self.cr {
+            self.cr = false;
+            let start = out.rfind('\n').map_or(0, |i| i + 1);
+            out.truncate(start);
+        }
+    }
 }
 
 impl HostRun {
@@ -241,7 +343,7 @@ impl Batch {
                 h.started = Some(at);
             }
             Event::Output(_, text) => {
-                h.output.push_str(&text);
+                h.clean.push(&mut h.output, &text);
                 if h.output.len() > MAX_OUTPUT {
                     let mut cut = h.output.len() - MAX_OUTPUT;
                     while !h.output.is_char_boundary(cut) {

@@ -72,7 +72,7 @@ impl BatchView {
     }
 }
 
-/// Titre court de l'onglet : « ⚡ apt update — 6 machines ».
+/// Titre court de l'onglet : « » apt update — 6 machines ».
 pub fn tab_title(command: &str, count: usize) -> String {
     let short: String = command.chars().take(24).collect();
     let short = if short.len() < command.len() {
@@ -81,7 +81,7 @@ pub fn tab_title(command: &str, count: usize) -> String {
         short
     };
     let plural = if count > 1 { "s" } else { "" };
-    format!("⚡ {short} — {count} machine{plural}")
+    format!("» {short} — {count} machine{plural}")
 }
 
 fn state_span(s: &RunState) -> Span<'static> {

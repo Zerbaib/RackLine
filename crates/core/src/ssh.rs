@@ -152,6 +152,53 @@ pub(crate) fn ssh_err(e: impl std::fmt::Display) -> Error {
 
 /// Se connecte, vérifie la clé de l'hôte et s'authentifie. Rend la
 /// session et la clé présentée (à enregistrer au premier contact).
+/// Algorithmes proposés aux serveurs, du plus sûr au plus ancien : le serveur
+/// choisit le premier qu'il connaît. Les anciens (AES-CBC, HMAC-SHA1,
+/// Diffie-Hellman SHA-1) ne servent qu'aux équipements qui n'ont rien d'autre
+/// (vieux RouterOS, Cisco IOS, SwOS…).
+pub fn preferred() -> russh::Preferred {
+    use russh::{cipher, kex, mac};
+    use std::borrow::Cow;
+    russh::Preferred {
+        kex: Cow::Owned(vec![
+            kex::CURVE25519,
+            kex::CURVE25519_PRE_RFC_8731,
+            kex::ECDH_SHA2_NISTP256,
+            kex::ECDH_SHA2_NISTP384,
+            kex::ECDH_SHA2_NISTP521,
+            kex::DH_GEX_SHA256,
+            kex::DH_G16_SHA512,
+            kex::DH_G18_SHA512,
+            kex::DH_G14_SHA256,
+            kex::DH_G14_SHA1,
+            kex::DH_GEX_SHA1,
+            kex::DH_G1_SHA1,
+            kex::EXTENSION_SUPPORT_AS_CLIENT,
+            kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
+        ]),
+        cipher: Cow::Owned(vec![
+            cipher::CHACHA20_POLY1305,
+            cipher::AES_256_GCM,
+            cipher::AES_128_GCM,
+            cipher::AES_256_CTR,
+            cipher::AES_192_CTR,
+            cipher::AES_128_CTR,
+            cipher::AES_256_CBC,
+            cipher::AES_192_CBC,
+            cipher::AES_128_CBC,
+        ]),
+        mac: Cow::Owned(vec![
+            mac::HMAC_SHA512_ETM,
+            mac::HMAC_SHA256_ETM,
+            mac::HMAC_SHA512,
+            mac::HMAC_SHA256,
+            mac::HMAC_SHA1_ETM,
+            mac::HMAC_SHA1,
+        ]),
+        ..russh::Preferred::default()
+    }
+}
+
 pub(crate) async fn connect(
     target: &Target,
     known: &[HostKey],
@@ -163,6 +210,7 @@ pub(crate) async fn connect(
     };
     let config = Arc::new(client::Config {
         keepalive_interval: Some(Duration::from_secs(30)),
+        preferred: preferred(),
         ..Default::default()
     });
     let addr = (target.address.as_str(), target.port);

@@ -10,6 +10,7 @@ fn run(id: Id, state: RunState, output: &str) -> HostRun {
         state,
         output: output.into(),
         started: None,
+        clean: Default::default(),
         duration: None,
     }
 }
@@ -208,4 +209,39 @@ async fn execution_sur_plusieurs_machines() {
         .run_batch(&hosts[..2], "sleep 60", 2, Duration::from_secs(60))
         .await;
     drop(b);
+}
+
+#[test]
+fn sortie_de_terminal_nettoyee() {
+    let clean = |chunks: &[&str]| {
+        let mut c = Cleaner::default();
+        let mut out = String::new();
+        for ch in chunks {
+            c.push(&mut out, ch);
+        }
+        out
+    };
+    // Progression d'apt : la ligne est réécrite.
+    assert_eq!(
+        clean(&[
+            "(Reading database ... 5%\r(Reading database ... 10%\r",
+            "(Reading database ... 100%\nfin\n"
+        ]),
+        "(Reading database ... 100%\nfin\n"
+    );
+    // \r\n coupé entre deux morceaux : la ligne reste.
+    assert_eq!(clean(&["ligne\r", "\nsuite"]), "ligne\nsuite");
+    // Couleurs, curseur, titre de fenêtre (BEL ou ESC \), séquence coupée.
+    assert_eq!(
+        clean(&[
+            "\x1b[1;31mrouge\x1b[0m \x1b]0;titre\x07ok \x1b]2;t\x1b\\fin \x1b[",
+            "2Kx \x1b(B"
+        ]),
+        "rouge ok fin x "
+    );
+    // Retour arrière, tabulation, autres contrôles ignorés.
+    assert_eq!(
+        clean(&["abc\x08d\x08\x08", "\n\x08z\tq\x00\x07"]),
+        "a\nz    q"
+    );
 }
