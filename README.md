@@ -22,6 +22,7 @@
 | Tunnel WireGuard intégré, optionnel (sans root ni interface réseau) | ✅ |
 | Transferts de fichiers SFTP (TUI et GUI) | ✅ |
 | Import depuis `~/.ssh/config` et mRemoteNG | ✅ |
+| Vue divisée : deux sessions côte à côte (TUI et GUI) | ✅ |
 
 Hôtes pris en charge : Linux (Debian, Ubuntu, AlmaLinux…), Proxmox, MikroTik RouterOS, Cisco IOS, SwOS.
 
@@ -65,6 +66,8 @@ Arbre des hôtes à gauche, onglets et fiche de l'hôte à droite, barre d'état
 | `Alt+1..9` | Aller à l'onglet (`Alt+1` : retour à l'arbre) |
 | `w` | Fermer l'onglet d'une session terminée |
 | `Alt+X` | Fermer la session active |
+| `Alt+S` | Vue divisée : deux sessions côte à côte |
+| `Alt+O` | Vue divisée : passer à l'autre cadre |
 | `espace` | Replier / déplier une catégorie |
 | `/` | Chercher (nom, IP, type, notes) |
 | `a` | Ajouter un hôte (dans la catégorie sélectionnée) |
@@ -98,7 +101,7 @@ Dans les formulaires : `Tab` / `↓` champ suivant, `←` `→` pour les listes 
 
 - **Authentification :** la clé SSH de la fiche d'abord, puis le mot de passe de l'identifiant. L'utilisateur est celui de l'identifiant (`root` sans identifiant).
 - **Empreintes :** à la première connexion, l'empreinte de l'hôte (`SHA256:…`) est enregistrée en base et affichée. Ensuite, une empreinte différente bloque la connexion. Si l'hôte a été réinstallé, on oublie l'ancienne empreinte (bouton « Oublier l'empreinte » dans la fiche GUI) puis on se reconnecte.
-- **Terminal :** pseudo-terminal `xterm-256color`, couleurs, taille suivie quand la fenêtre change. Dans la TUI, toutes les touches vont au shell sauf `Alt+1..9` (onglets) et `Alt+X` (fermer).
+- **Terminal :** pseudo-terminal `xterm-256color`, couleurs, taille suivie quand la fenêtre change. Dans la TUI, toutes les touches vont au shell sauf `Alt+1..9` (onglets), `Alt+X` (fermer), `Alt+S` (vue divisée) et `Alt+O` (autre cadre).
 - **Verrouillage :** les sessions déjà ouvertes restent actives ; on ne peut plus en ouvrir sans déverrouiller.
 
 | TUI | GUI |
@@ -120,6 +123,16 @@ Les hôtes existants se reprennent depuis `~/.ssh/config` ou depuis un export mR
 ![TUI : import mRemoteNG](docs/captures/tui-import.png)
 
 ![GUI : après import](docs/captures/gui-import.png)
+## Vue divisée
+
+Deux onglets s'affichent côte à côte : par exemple un shell et le SFTP du même hôte, ou deux routeurs à comparer.
+
+- **TUI :** `Alt+S` active ou coupe la vue divisée, même depuis un shell. L'onglet actif s'affiche avec l'onglet de session suivant. `Alt+O` passe d'un cadre à l'autre, et le cadre actif est marqué ● avec une bordure colorée. Les terminaux sont redimensionnés à la demi-largeur.
+- **GUI :** bouton « ◫ Diviser ». Un clic dans un cadre lui donne le focus, souligné en couleur.
+
+![TUI : vue divisée](docs/captures/tui-vue-divisee.png)
+
+![GUI : shell et SFTP côte à côte](docs/captures/gui-vue-divisee.png)
 
 ## Transferts de fichiers (SFTP)
 

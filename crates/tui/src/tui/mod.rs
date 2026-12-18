@@ -395,6 +395,23 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
         }
         return;
     }
+    // Vue divisée (Alt+S) et passage d'un cadre à l'autre (Alt+O), même
+    // depuis un shell.
+    if alt && k.code == KeyCode::Char('s') {
+        app.split = !app.split;
+        app.status = if app.split {
+            "Vue divisée : Alt+O passe d'un cadre à l'autre.".into()
+        } else {
+            "Vue simple.".into()
+        };
+        return;
+    }
+    if alt && k.code == KeyCode::Char('o') {
+        if let Some(p) = app.partner_tab() {
+            app.active_tab = p;
+        }
+        return;
+    }
     // Onglet de session ouverte : les touches vont au shell, sauf Alt+X
     // qui ferme la session.
     if let Some(term) = app.active_term().filter(|t| t.alive()) {

@@ -110,4 +110,7 @@ Chaque ligne suit le format `X) partie - description;` :
 +) import - hôtes déjà présents ignorés, mots de passe jamais importés, fichier mRemoteNG chiffré refusé;
 +) tui - import d'hôtes (touche I) avec choix de la source, du fichier et de la catégorie;
 +) gui - import d'hôtes (bouton ⇩) avec bilan;
++) tui - vue divisée (Alt+S) : deux onglets de session côte à côte, terminaux à mi-largeur;
++) tui - Alt+O pour passer d'un cadre à l'autre, cadre actif marqué;
+~) gui - vue divisée : cadre actif souligné, clic pour lui donner le focus, onglets SFTP pris en compte;
 ```
