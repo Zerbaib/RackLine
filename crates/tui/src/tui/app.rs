@@ -119,6 +119,8 @@ pub enum FormKind {
     Rename,
     /// Import d'hôtes (~/.ssh/config, mRemoteNG).
     Import,
+    /// Sauvegarde chiffrée : export ou restauration.
+    Backup,
 }
 
 #[derive(Debug, Clone)]
@@ -230,6 +232,8 @@ pub struct App {
     pub metrics: HashMap<Id, HostMetrics>,
     metrics_tx: mpsc::UnboundedSender<MetricsResult>,
     metrics_rx: mpsc::UnboundedReceiver<MetricsResult>,
+    /// Sauvegarde ouverte, en attente de confirmation (second ↵).
+    pub pending_restore: Option<super::backup::PendingRestore>,
 }
 
 impl App {
@@ -253,6 +257,7 @@ impl App {
             metrics: HashMap::new(),
             metrics_tx,
             metrics_rx,
+            pending_restore: None,
             active_tab: 0,
             status: "Prêt. ? pour l'aide.".into(),
             last_activity: Instant::now(),
@@ -957,6 +962,7 @@ impl App {
                 };
                 r.map_err(|e| e.to_string())
             }
+            FormKind::Backup => Err("formulaire traité à part".into()),
             FormKind::Settings => {
                 let lock: u32 = v(7)
                     .parse()
@@ -997,7 +1003,7 @@ impl App {
 }
 
 /// Remplace `~` par le dossier personnel.
-fn expand_home(p: &str) -> String {
+pub(super) fn expand_home(p: &str) -> String {
     match (p.strip_prefix("~/"), dirs_home()) {
         (Some(rest), Some(home)) => format!("{home}/{rest}"),
         _ => p.to_owned(),
