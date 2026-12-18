@@ -159,3 +159,26 @@ button.link { background: none; border: none; color: var(--accent); padding: 0 2
 button.link:hover { text-decoration: underline; }
 h3 .link { float: right; text-transform: none; letter-spacing: 0; }
 #d-mstate { font-size: 11px; margin-top: 6px; }
+
+/* ---------- SFTP ---------- */
+.term.files { display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
+.term.files.drop { outline: 2px dashed var(--accent); outline-offset: -6px; }
+.files-bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.files-bar .path { font-size: 13px; }
+.files-bar button, .files-bar .btn { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; }
+.files-bar .spacer { flex: 1; }
+.files-scroll { flex: 1; overflow: auto; }
+.files-list { width: 100%; border-collapse: collapse; font-size: 13px; }
+.files-list th { text-align: left; font-weight: 500; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); }
+.files-list td { padding: 5px 10px; border-bottom: 1px solid rgba(255,255,255,0.03); white-space: nowrap; }
+.files-list th.num, .files-list td.num { text-align: right; }
+.files-list tr.dir .name { color: var(--accent); font-weight: 600; }
+.files-list tbody tr:hover, .files-list tr.sel { background: var(--panel); }
+.files-list .acts { text-align: right; opacity: 0; }
+.files-list tr:hover .acts, .files-list tr.sel .acts { opacity: 1; }
+.files-list .acts button { background: none; border: none; color: var(--muted); cursor: pointer; padding: 0 4px; font-size: 13px; }
+.files-list .acts button:hover { color: var(--text); }
+.files-hint { padding: 6px 10px; font-size: 11px; border-top: 1px solid var(--line); }
+.files-msg { padding: 16px; }
+.files-msg.bad { color: var(--bad); }
+.mono { font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; }

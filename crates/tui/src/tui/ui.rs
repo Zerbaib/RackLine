@@ -241,6 +241,18 @@ fn draw_right(f: &mut Frame, app: &App, area: Rect) {
         super::term::render(term.parser.screen(), inner, f.buffer_mut());
         return;
     }
+    if let Some(b) = app.active_files() {
+        let title = format!(
+            "{} — {} élément(s) · Alt+1 arbre · Alt+X fermer",
+            app.tabs[app.active_tab].title,
+            b.entries.len()
+        );
+        let bl = block(&title);
+        let inner = bl.inner(content);
+        f.render_widget(bl, content);
+        super::files::render(b, inner, f.buffer_mut());
+        return;
+    }
     match app.selected_item() {
         Some(Item::Poste) => match &app.poste {
             Some(p) => draw_poste(f, app, p, content),
@@ -619,7 +631,7 @@ fn draw_bottom(f: &mut Frame, app: &App, area: Rect) {
             ),
             Span::styled(
                 format!(
-                    "│ {} hôte(s) │ {} session(s) │ ⌂ {} │ ↵ connecter  t onglet  / chercher  a ajouter  c catégorie  e éditer  L verrouiller  q quitter",
+                    "│ {} hôte(s) │ {} session(s) │ ⌂ {} │ ↵ connecter  t onglet  f fichiers  / chercher  a ajouter  c catégorie  e éditer  L verrouiller  q quitter",
                     app.tree
                         .roots
                         .iter()
@@ -797,6 +809,7 @@ fn draw_help(f: &mut Frame) {
         ("↑/↓ j/k", "se déplacer"),
         ("↵", "connecter (onglet SSH)"),
         ("t", "nouvel onglet"),
+        ("f", "fichiers (SFTP) de l'hôte"),
         ("Alt+1..9", "aller à l'onglet"),
         ("espace", "replier / déplier une catégorie"),
         ("/", "chercher (nom, IP, type, notes)"),

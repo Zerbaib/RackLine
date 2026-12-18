@@ -16,6 +16,7 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+dirs.workspace = true
 rackline-core.workspace = true
 anyhow.workspace = true
 serde.workspace = true

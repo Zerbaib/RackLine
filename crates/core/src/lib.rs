@@ -10,6 +10,7 @@ pub mod error;
 pub mod metrics;
 pub mod model;
 pub mod poste;
+pub mod sftp;
 pub mod ssh;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
