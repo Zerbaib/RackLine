@@ -319,6 +319,18 @@ impl Workspace {
             .await
     }
 
+    /// Empreintes connues d'un hôte.
+    pub async fn known_hosts(
+        &self,
+        host_id: crate::model::Id,
+    ) -> Result<Vec<crate::model::KnownHost>> {
+        self.read(
+            async |db| db.known_hosts(host_id).await,
+            |c| Ok(c.known_hosts(host_id)),
+        )
+        .await
+    }
+
     /// Retient une empreinte au premier contact ; hors ligne, elle reste
     /// dans le cache jusqu'au retour de la base.
     async fn trust(&self, host_id: crate::model::Id, key: &crate::ssh::HostKey) -> Result<()> {
@@ -562,10 +574,7 @@ impl Workspace {
 
     async fn known_keys(&self, host_id: crate::model::Id) -> Result<Vec<crate::ssh::HostKey>> {
         Ok(self
-            .read(
-                async |db| db.known_hosts(host_id).await,
-                |c| Ok(c.known_hosts(host_id)),
-            )
+            .known_hosts(host_id)
             .await?
             .into_iter()
             .map(|k| crate::ssh::HostKey {

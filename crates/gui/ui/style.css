@@ -17,7 +17,8 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
-body { display: grid; grid-template-rows: 46px 1fr 26px; }
+body { display: grid; grid-template-rows: 46px auto 1fr 26px; }
+#topbar { grid-row: 1; } #banner { grid-row: 2; } #layout { grid-row: 3; } #statusbar { grid-row: 4; }
 button {
   background: var(--accent); color: #0b1016; border: 0; border-radius: 6px;
   padding: 6px 12px; font: inherit; font-weight: 600; cursor: pointer;
@@ -224,3 +225,24 @@ h3 .link { float: right; text-transform: none; letter-spacing: 0; }
 .backup .row-end { display: flex; justify-content: flex-end; gap: 8px; margin-top: auto; }
 .backup h3 { text-transform: none; letter-spacing: normal; color: var(--text); }
 .backup button:disabled { opacity: .45; cursor: default; }
+
+/* Mode hors ligne : bandeau, pastille, alertes, journal */
+.banner { display: flex; gap: 8px; align-items: center; padding: 7px 14px; font-size: 12.5px; }
+.banner[hidden] { display: none; }
+.banner.warn { background: #2e2615; color: #f3d08a; border-bottom: 1px solid #6b5320; }
+.banner.bad { background: #2e171b; color: #ffb3b9; border-bottom: 1px solid #5b2a33; }
+.banner b { font-weight: 600; }
+button.sm { padding: 3px 9px; font-size: 12px; }
+.pill.warn { border-color: #6b5320; color: var(--warn); }
+.pill.bad { border-color: #5b2a33; color: var(--bad); }
+.toasts { position: fixed; right: 16px; bottom: 40px; display: flex; flex-direction: column; gap: 8px; width: 330px; z-index: 20; }
+.toast { background: var(--panel2); border: 1px solid var(--line); border-left: 4px solid; border-radius: 8px; padding: 10px 12px; box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+.toast div { color: var(--muted); margin-top: 3px; }
+.toast.warn, .ev.warn { border-left-color: var(--warn); }
+.toast.bad, .ev.bad { border-left-color: var(--bad); }
+.toast.ok, .ev.ok { border-left-color: var(--ok); }
+.ev { display: flex; gap: 14px; padding: 7px 10px; border-left: 3px solid; margin: 6px 0; background: var(--panel2); }
+.ev span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.tree-empty { color: var(--muted); padding: 30px 16px; text-align: center; }
+body.offline #btn-add-host, body.offline #btn-add-cat, body.offline #btn-import,
+body.offline #d-edit, body.offline #d-delete { opacity: .4; pointer-events: none; }
