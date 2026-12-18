@@ -1292,3 +1292,269 @@ async fn vue_divisee() {
     assert_eq!(app.term_size, (100, 30));
     assert_eq!(app.partner_tab(), None);
 }
+
+// --- rl status -----------------------------------------------------------------
+
+/// Parc de démonstration pour `rl status` : un serveur SSH joignable (dans
+/// une catégorie), un hôte fermé, un hôte sans identifiant et un switch IOS.
+async fn parc_status(app: &mut App, srv: &testing::TestSsh) {
+    use rackline_core::model::{HostKind, NewHost};
+    let cat = app.ws.db.create_category(None, "Production").await.unwrap();
+    let h = ssh_host(app, srv).await;
+    app.ws
+        .db
+        .update_host(
+            h.id,
+            &NewHost {
+                category_id: Some(cat.id),
+                name: h.name.clone(),
+                address: h.address.clone(),
+                port: h.port,
+                credential_id: h.credential_id,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    for (name, port, kind, cred) in [
+        ("ferme", 1, HostKind::Linux, h.credential_id),
+        ("nu", 22, HostKind::Linux, None),
+        ("switch-ios", 22, HostKind::Ios, h.credential_id),
+    ] {
+        app.ws
+            .db
+            .create_host(&NewHost {
+                name: name.into(),
+                address: "127.0.0.1".into(),
+                port,
+                kind,
+                credential_id: cred,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+}
+
+fn draw_status(app: &status::StatusApp) -> String {
+    let mut t = terminal();
+    t.draw(|f| status::draw(f, app)).unwrap();
+    screen(&t)
+}
+
+#[tokio::test]
+async fn rl_status_vue_et_touches() {
+    use status::{Sort, State};
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    parc_status(&mut app, &srv).await;
+    let mut st = status::StatusApp::new(app.ws).await.unwrap();
+    assert_eq!(st.entries.len(), 4);
+    assert!(draw_status(&st).contains("relevé en cours"));
+
+    // Relevés en parallèle jusqu'à ce que tout soit rangé.
+    st.schedule().await;
+    for _ in 0..250 {
+        st.pump();
+        if st.entries.iter().all(|e| !e.loading) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let states = status::by_name(&st);
+    assert_eq!(states["srv-test"], State::Online);
+    assert_eq!(states["ferme"], State::Unreachable);
+    assert_eq!(states["nu"], State::NoCredential);
+    assert_eq!(states["switch-ios"], State::Unsupported);
+    // Rien n'est relancé avant l'intervalle.
+    st.schedule().await;
+    assert!(st.entries.iter().all(|e| !e.loading));
+
+    let s = draw_status(&st);
+    for txt in [
+        "4 hôtes",
+        "● 1 en ligne",
+        "● 1 injoignable",
+        "○ 1 sans identifiant",
+        "○ 1 non pris en charge",
+        "toutes les 5 s",
+        "connexion directe",
+        "▾ Production",
+        "▾ Sans catégorie",
+        "pve 8.3.2",
+        "40 %",
+        "50 %",
+        "2.15",
+        "12 j",
+        "2,0 Mo / 512 Ko",
+        "pas encore disponibles pour ios",
+        "sans identifiant : associez-en",
+    ] {
+        assert!(s.contains(txt), "{txt} absent :\n{s}");
+    }
+
+    // Détail de la ligne choisie : srv-test est le premier (catégorie).
+    assert_eq!(st.entries[st.visible()[0]].host.name, "srv-test");
+    let s = draw_status(&st);
+    for txt in [
+        "Détail srv-test",
+        "Proxmox VE 8.3.2",
+        "CPU 16 cœurs",
+        "swap 1,0 Go / 4,0 Go",
+        "48 °C",
+        "relevé il y a",
+    ] {
+        assert!(s.contains(txt), "{txt} absent :\n{s}");
+    }
+    st.key(k(KeyCode::Down));
+    assert!(draw_status(&st).contains("injoignable : "));
+    st.key(k(KeyCode::Down));
+    st.key(k(KeyCode::Down));
+    st.key(k(KeyCode::Down));
+    assert_eq!(st.selected, 3);
+    assert!(draw_status(&st).contains("Détail switch-ios : 127.0.0.1:22"));
+    st.key(k(KeyCode::Up));
+    assert_eq!(st.selected, 2);
+
+    // Tris : CPU met la machine relevée en tête, nom trie alphabétiquement.
+    for (key, sort, header) in [
+        ('c', Sort::Cpu, "CPU ▼"),
+        ('m', Sort::Ram, "RAM ▼"),
+        ('d', Sort::Disk, "DISQUE ▼"),
+    ] {
+        st.key(k(KeyCode::Char(key)));
+        assert_eq!(st.sort, sort);
+        assert_eq!(st.entries[st.visible()[0]].host.name, "srv-test");
+        let s = draw_status(&st);
+        assert!(s.contains(header) && !s.contains("▾ Production"), "{s}");
+    }
+    st.key(k(KeyCode::Char('n')));
+    let names: Vec<_> = st
+        .visible()
+        .iter()
+        .map(|&i| st.entries[i].host.name.clone())
+        .collect();
+    assert_eq!(names, ["ferme", "nu", "srv-test", "switch-ios"]);
+    st.key(k(KeyCode::Char('g')));
+    assert_eq!(st.sort, Sort::Category);
+
+    // Filtre : par nom, adresse ou catégorie.
+    st.key(k(KeyCode::Char('/')));
+    for c in "prodx".chars() {
+        st.key(k(KeyCode::Char(c)));
+    }
+    assert!(draw_status(&st).contains("Filtre : prodx"));
+    assert!(draw_status(&st).contains("Aucun hôte ne correspond"));
+    st.key(k(KeyCode::Backspace));
+    st.key(k(KeyCode::Tab));
+    st.key(k(KeyCode::Enter));
+    assert_eq!(st.visible().len(), 1);
+    assert!(draw_status(&st).contains("filtre « prod »"));
+    st.key(k(KeyCode::Char('/')));
+    st.key(k(KeyCode::Esc));
+    assert_eq!(st.visible().len(), 4);
+
+    // Intervalle borné entre 2 et 60 s.
+    for _ in 0..10 {
+        st.key(k(KeyCode::Char('-')));
+    }
+    assert_eq!(st.interval, Duration::from_secs(2));
+    for _ in 0..70 {
+        st.key(k(KeyCode::Char('+')));
+    }
+    assert_eq!(st.interval, Duration::from_secs(60));
+    st.key(k(KeyCode::Char('x')));
+
+    // r : nouveau relevé tout de suite.
+    st.key(k(KeyCode::Char('r')));
+    st.schedule().await;
+    assert!(st.entries.iter().any(|e| e.loading));
+
+    // Entrée ouvre la machine choisie ; q et Ctrl+C quittent.
+    st.key(k(KeyCode::Enter));
+    assert!(st.open.is_some());
+    st.key(k(KeyCode::Char('q')));
+    assert!(st.quit);
+    st.quit = false;
+    st.key(ctrl('c'));
+    assert!(st.quit);
+}
+
+#[tokio::test]
+async fn rl_status_parc_vide_et_boucle() {
+    let Some(path) = config().await else { return };
+    let mut t = terminal();
+    // Échap sur l'écran de verrouillage : rien n'est lancé.
+    let mut events = script(vec![vec![ev(KeyCode::Esc)]]);
+    status_then_tui(&mut t, &path, &mut events).await.unwrap();
+
+    // Déverrouille, parc vide, quitte.
+    let mut events = script(vec![
+        text(MASTER),
+        vec![ev(KeyCode::Enter), ev(KeyCode::Char('q'))],
+    ]);
+    status_then_tui(&mut t, &path, &mut events).await.unwrap();
+    assert!(screen(&t).contains("Aucun hôte enregistré"));
+
+    // Avec un hôte : Entrée l'ouvre dans la TUI, sélectionné, puis q.
+    let ws = Workspace::open(&path, MASTER).await.unwrap();
+    let h = ws
+        .db
+        .create_host(&rackline_core::model::NewHost {
+            name: "web-01".into(),
+            address: "127.0.0.1".into(),
+            port: 22,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    drop(ws);
+    let mut events = script(vec![
+        text(MASTER),
+        vec![
+            ev(KeyCode::Enter),
+            ev(KeyCode::Enter),
+            ev(KeyCode::Char('q')),
+        ],
+    ]);
+    status_then_tui(&mut t, &path, &mut events).await.unwrap();
+    assert!(events.0.is_empty());
+    let s = screen(&t);
+    assert!(s.contains("web-01") && s.contains("RACKLINE"), "{s}");
+    let _ = h;
+
+    // Premier lancement sans configuration : l'assistant s'ouvre.
+    let neuf = testing::temp_dir("status").join("absent.toml");
+    let mut events = script(vec![vec![ev(KeyCode::Esc)]]);
+    status_then_tui(&mut t, &neuf, &mut events).await.unwrap();
+}
+
+#[test]
+fn rl_status_formats() {
+    use rackline_core::metrics::RemoteMetrics;
+    let m = |model: Option<&str>, version: Option<&str>| RemoteMetrics {
+        model: model.map(Into::into),
+        version: version.map(Into::into),
+        ..Default::default()
+    };
+    assert_eq!(
+        status::short_os(&m(Some("Proxmox VE 8.3.2"), None)),
+        "pve 8.3.2"
+    );
+    assert_eq!(
+        status::short_os(&m(
+            Some("KVM"),
+            Some("Debian GNU/Linux 12 (bookworm) · noyau 6.1")
+        )),
+        "debian 12"
+    );
+    assert_eq!(
+        status::short_os(&m(None, Some("RouterOS 7.16.1 (stable)"))),
+        "routeros 7.16.1"
+    );
+    assert_eq!(status::short_os(&m(None, Some("Arch Linux"))), "arch");
+    assert_eq!(status::short_os(&m(None, None)), "—");
+    assert_eq!(status::short_uptime(42 * 86_400 + 5), "42 j");
+    assert_eq!(status::short_uptime(5 * 3600), "5 h");
+    assert_eq!(status::short_uptime(720), "12 min");
+}

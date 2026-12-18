@@ -15,13 +15,27 @@ struct Args {
     /// Fichier de configuration (défaut : ~/.config/rackline/config.toml).
     #[arg(long, env = "RACKLINE_CONFIG")]
     config: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum Command {
+    /// Vue en direct de toutes les machines (comme top) : état, CPU, RAM,
+    /// disque, charge et réseau.
+    Status,
 }
 
 fn main() -> std::process::ExitCode {
     let args = Args::parse();
     let path = args.config.unwrap_or_else(Config::default_path);
     let rt = tokio::runtime::Runtime::new().expect("runtime tokio");
-    match rt.block_on(tui::run(&path)) {
+    let res = match args.command {
+        None => rt.block_on(tui::run(&path)),
+        Some(Command::Status) => rt.block_on(tui::run_status(&path)),
+    };
+    match res {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("rackline : {e:#}");
