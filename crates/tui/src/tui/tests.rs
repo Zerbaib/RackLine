@@ -2266,7 +2266,11 @@ async fn status_page_settings_hosts_probes() {
     press(&mut app, &[k(KeyCode::Char('x')), k(KeyCode::Esc)]).await;
     assert!(matches!(app.mode, Mode::Normal));
     let top = draw(&app);
-    assert!(top.contains("◉ statut : 1 public"), "{}", top.lines().next().unwrap());
+    assert!(
+        top.contains("◉ statut : 1 public"),
+        "{}",
+        top.lines().next().unwrap()
+    );
 
     // Ligne absente.
     app.mode = Mode::StatusPage { selected: 99 };
