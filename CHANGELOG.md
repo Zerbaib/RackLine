@@ -8,6 +8,22 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.7.20 (18/12/2026)
+
+```diff
++) cœur - page de statut : hôtes publiés (bannière SSH, à travers le tunnel s'il est activé) et sondes web https, http, tcp et ping, vérifiés en parallèle;
++) cœur - page de statut : disponibilité comptée par jour dans la base (90 jours par défaut), incident ouvert après deux échecs de suite et refermé au retour;
++) cœur - page de statut : rien d'interne publié (nom et groupe publics, raisons d'échec génériques);
++) base - tables status_settings, status_hosts, status_probes, status_days et status_incidents;
++) serveur - rl status --serve : page de statut publique à placer derrière un reverse proxy (127.0.0.1:8484 par défaut);
++) serveur - API JSON pour un bot d'alertes : /api/statut.json, /api/services/{id}, /api/incidents.json, /sante;
++) serveur - rl status --installer-service : service systemd, mot de passe maître confié à systemd en identifiant chiffré;
++) tui - écran « Page de statut » (P) : réglages, hôtes publiés (p), sondes web (a, ↵, d) ; champs publics dans le formulaire d'hôte;
++) gui - Réglages › Page de statut : réglages, hôtes publiés, sondes web ; champs publics dans le formulaire d'hôte ; pastille « statut » dans la barre du haut;
++) doc - README : page de statut, service systemd, reverse proxy (Caddy, nginx), API JSON;
+~) version - 1.7.20;
+```
+
 ## v1.6.14 (18/12/2026)
 
 ```diff
