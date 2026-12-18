@@ -215,6 +215,79 @@ impl Workspace {
         })
     }
 
+    /// Lance `command` sur `hosts`, au plus `parallel` à la fois, chacune
+    /// limitée à `timeout`. Les hôtes sans identifiant échouent tout de
+    /// suite ; les autres sont relevés dans une tâche de fond.
+    pub async fn run_batch(
+        &self,
+        hosts: &[crate::model::Host],
+        command: &str,
+        parallel: usize,
+        timeout: std::time::Duration,
+    ) -> crate::batch::Batch {
+        use crate::batch::{Batch, Event, HostRun, RunState};
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut runs = Vec::new();
+        let mut jobs = Vec::new();
+        for h in hosts {
+            runs.push(HostRun {
+                id: h.id,
+                name: h.name.clone(),
+                state: RunState::Queued,
+                output: String::new(),
+                started: None,
+                duration: None,
+            });
+            let prepared = match self.ssh_target(h).await {
+                Ok(t) => self.known_keys(h.id).await.map(|k| (t, k)),
+                Err(e) => Err(e),
+            };
+            match prepared {
+                Ok((target, known)) => jobs.push((h.id, target, known)),
+                Err(e) => {
+                    let _ = tx.send(Event::Finished(
+                        h.id,
+                        Err(e.to_string()),
+                        std::time::Instant::now(),
+                    ));
+                }
+            }
+        }
+        let (db, cmd) = (self.db.clone(), command.to_owned());
+        let task = tokio::spawn(async move {
+            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(parallel.max(1)));
+            let mut set = tokio::task::JoinSet::new();
+            for (id, target, known) in jobs {
+                let Ok(permit) = sem.clone().acquire_owned().await else {
+                    break;
+                };
+                let (tx, db, cmd) = (tx.clone(), db.clone(), cmd.clone());
+                set.spawn(async move {
+                    let _permit = permit;
+                    let _ = tx.send(Event::Started(id, std::time::Instant::now()));
+                    let out = tx.clone();
+                    let res = crate::ssh::run(&target, &known, &cmd, timeout, move |s| {
+                        let _ = out.send(Event::Output(id, s));
+                    })
+                    .await;
+                    let res = match res {
+                        Ok((code, key)) => {
+                            if known.is_empty() {
+                                let _ =
+                                    db.trust_host_key(id, &key.key_type, &key.fingerprint).await;
+                            }
+                            Ok(code)
+                        }
+                        Err(e) => Err(e.to_string()),
+                    };
+                    let _ = tx.send(Event::Finished(id, res, std::time::Instant::now()));
+                });
+            }
+            while set.join_next().await.is_some() {}
+        });
+        Batch::new(command.to_owned(), parallel, timeout, runs, rx, Some(task))
+    }
+
     async fn known_keys(&self, host_id: crate::model::Id) -> Result<Vec<crate::ssh::HostKey>> {
         Ok(self
             .db

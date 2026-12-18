@@ -534,3 +534,111 @@ async fn importer_des_hotes() {
     ));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn commandes_groupees() {
+    let Some(s) = state().await else { return };
+    let srv = testing::ssh_server().await;
+    let cred = s
+        .add_credential("test", testing::SSH_USER, testing::SSH_PASSWORD)
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for (name, port) in [("a", srv.port), ("ferme", 1)] {
+        let mut f = host_form(name, None);
+        f.address = "127.0.0.1".into();
+        f.port = port;
+        f.credential_id = Some(cred);
+        ids.push(s.save_host(f).await.unwrap().id);
+    }
+    assert!(!s.batch_needs_confirmation("uptime"));
+    assert!(s.batch_needs_confirmation("reboot"));
+    assert!(matches!(
+        s.batch_start(&ids, "  ", 4, 30).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        s.batch_start(&[], "uptime", 4, 30).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(s.batch_state(999, None), Err(Error::NotFound(_))));
+
+    let id = s.batch_start(&ids, "echo salut", 2, 30).await.unwrap();
+    let mut v = s.batch_state(id, Some(ids[0])).unwrap();
+    for _ in 0..250 {
+        if v.finished {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        v = s.batch_state(id, Some(ids[0])).unwrap();
+    }
+    assert!(v.finished);
+    assert_eq!((v.ok, v.failed, v.unreachable), (1, 0, 1));
+    assert_eq!(v.command, "echo salut");
+    assert_eq!(v.timeout, "30 s");
+    let a = &v.hosts[0];
+    assert_eq!((a.state, a.code), ("ok", Some(0)));
+    assert_eq!(a.output.as_deref(), Some("salut\n"));
+    assert_eq!(a.last_line, "salut");
+    assert_eq!(v.hosts[1].state, "unreachable");
+    assert!(v.hosts[1].output.is_none());
+
+    // Enregistrer les sorties.
+    let dl = testing::temp_dir("gui-batch");
+    std::fs::create_dir_all(&dl).unwrap();
+    *s.download_dir.lock().unwrap() = dl.clone();
+    let path = s.batch_save(id).unwrap();
+    assert!(
+        std::fs::read_to_string(path)
+            .unwrap()
+            .contains("===== a (code 0)")
+    );
+    *s.download_dir.lock().unwrap() = dl.join("absent");
+    assert!(s.batch_save(id).is_err());
+    assert!(s.batch_save(999).is_err());
+
+    // Relancer les échecs : seule « ferme » repart.
+    let id2 = s.batch_rerun(id).await.unwrap();
+    let v2 = s.batch_state(id2, None).unwrap();
+    assert_eq!(v2.hosts.len(), 1);
+    assert_eq!(v2.hosts[0].name, "ferme");
+    assert!(s.batch_rerun(999).await.is_err());
+
+    // Code d'erreur.
+    let id3 = s.batch_start(&ids[..1], "fail", 1, 30).await.unwrap();
+    let mut v3 = s.batch_state(id3, None).unwrap();
+    for _ in 0..250 {
+        if v3.finished {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        v3 = s.batch_state(id3, None).unwrap();
+    }
+    assert_eq!((v3.hosts[0].state, v3.hosts[0].code), ("failed", Some(3)));
+    // Pas d'échec : rien à relancer.
+    let ok = s.batch_start(&ids[..1], "echo x", 1, 30).await.unwrap();
+    for _ in 0..250 {
+        if s.batch_state(ok, None).unwrap().finished {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(matches!(s.batch_rerun(ok).await, Err(Error::Invalid(_))));
+    // En cours : visible comme tel.
+    let slow = s.batch_start(&ids[..1], "sleep 9", 1, 30).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let vs = s.batch_state(slow, None).unwrap();
+    assert!(!vs.finished);
+    assert!(matches!(vs.hosts[0].state, "running" | "queued"));
+
+    for b in [id, id2, id3, ok, slow] {
+        s.batch_close(b);
+    }
+    assert!(s.batch_state(id, None).is_err());
+    // Verrouillé : pas de lancement.
+    s.lock().await;
+    assert!(matches!(
+        s.batch_start(&ids, "uptime", 1, 30).await,
+        Err(Error::Locked)
+    ));
+}

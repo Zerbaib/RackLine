@@ -128,4 +128,10 @@ Chaque ligne suit le format `X) partie - description;` :
 +) status - colonnes état, système, CPU, RAM, disque, charge, uptime et débits réseau, détail de la machine choisie;
 +) status - tri par CPU, RAM, disque ou nom, regroupement par catégorie, filtre, ouverture dans la TUI (Entrée);
 +) metriques - charge, swap, nombre de cœurs et débits réseau des interfaces physiques (Linux), nombre de cœurs (RouterOS);
++) batch - commandes groupées : une commande sur plusieurs machines par SSH, en parallèle (1 à 16), délai maximal par machine;
++) batch - confirmation pour toute commande qui n'est pas une simple lecture (sudo, redirection, apt…);
++) batch - bilan réussies / échecs / injoignables, durée, code de sortie et sortie de chaque machine;
++) batch - relance des seuls échecs, enregistrement des sorties dans un fichier .log;
++) tui - cases à cocher dans l'arbre (Espace, * pour une catégorie), touche x, onglet de résultats;
++) gui - cases à cocher dans l'arbre, cadre « machines cochées », formulaire et onglet de résultats;
 ```

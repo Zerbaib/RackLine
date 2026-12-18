@@ -29,7 +29,10 @@ fn checked(f: &Field) -> bool {
 
 /// Le chemin par défaut : le dossier local (téléchargements) de l'appli.
 fn default_path(app: &App) -> String {
-    app.local_dir.join(default_file_name()).display().to_string()
+    app.local_dir
+        .join(default_file_name())
+        .display()
+        .to_string()
 }
 
 impl App {

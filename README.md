@@ -26,6 +26,7 @@
 | Import depuis `~/.ssh/config` et mRemoteNG | ✅ |
 | Vue divisée : deux sessions côte à côte (TUI et GUI) | ✅ |
 | `rl status` : état et usage de toutes les machines en direct, comme `top` | ✅ |
+| Commandes groupées : une commande sur plusieurs machines en parallèle (TUI et GUI) | ✅ |
 
 Hôtes pris en charge : Linux (Debian, Ubuntu, AlmaLinux…), Proxmox, MikroTik RouterOS, Cisco IOS, SwOS.
 
@@ -212,6 +213,34 @@ Rien n'est installé sur les hôtes et la même commande sert pour toutes les di
 | `q` | quitter |
 
 C'est la seule sous-commande : `rackline` seul lance toujours la TUI.
+
+## Commandes groupées
+
+Une même commande lancée sur plusieurs machines à la fois, par SSH, avec l'utilisateur et l'identifiant de chaque fiche. Les sorties arrivent en direct dans un onglet de résultats.
+
+| TUI | GUI |
+|---|---|
+| ![Commande groupée, TUI](docs/captures/commandes-tui-resultats.png) | ![Commande groupée, GUI](docs/captures/commandes-gui-resultats.png) |
+
+- **Cibles** : les hôtes cochés ; sinon l'hôte choisi ; sinon tous les hôtes de la catégorie choisie (sous-catégories comprises).
+- **Réglages** : nombre d'exécutions en parallèle (1, 2, 4, 8 ou 16, 4 par défaut) et délai maximal par machine (30 s à 30 min, 10 min par défaut).
+- **Confirmation** : demandée pour toute commande qui n'est pas une simple lecture (`uptime`, `df`, `free`, `systemctl status`… passent directement ; `sudo`, une redirection `>` ou `apt upgrade` demandent confirmation).
+- **Résultats** : état (en attente, en cours, terminé, échec avec son code, injoignable), durée et dernière ligne par machine, sortie complète de la machine choisie (512 Kio gardés au plus par machine).
+- **Ensuite** : relancer seulement les échecs, ou enregistrer toutes les sorties dans un fichier `rackline-commande-<date>.log`.
+- Fermer l'onglet arrête les exécutions en cours. Une empreinte encore inconnue est enregistrée à la première connexion, comme pour une session ; une empreinte qui a changé fait échouer la machine.
+
+| Touche (TUI) | Action |
+|---|---|
+| `Espace` | cocher ou décocher l'hôte |
+| `*` | cocher ou décocher toute la catégorie |
+| `x` | lancer une commande sur les cibles |
+| `↑` `↓` | choisir une machine dans les résultats |
+| `↵` | sortie complète en plein onglet |
+| `r` | relancer les échecs dans un nouvel onglet |
+| `s` | enregistrer les sorties dans le dossier local |
+| `Échap` / `w` | fermer l'onglet de résultats |
+
+Dans la GUI, chaque hôte et chaque catégorie a une case à cocher ; le cadre « N machines cochées » propose « ⚡ Lancer une commande… » et « Tout décocher ».
 
 ## Ce poste
 
