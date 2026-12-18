@@ -123,6 +123,13 @@ pub enum FormKind {
     Backup,
     /// Commande groupée sur les machines cochées.
     Batch,
+    /// Page de statut : réglages.
+    StatusSettings,
+    /// Page de statut : publication d'un hôte.
+    PublicHost(Id),
+    /// Page de statut : sondes web.
+    AddProbe,
+    EditProbe(Id),
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +160,10 @@ pub enum Mode {
     },
     /// Journal de la liaison avec la base.
     Journal,
+    /// Réglages de la page de statut publique.
+    StatusPage {
+        selected: usize,
+    },
 }
 
 /// Ligne de la vue « Coffre ».
@@ -181,6 +192,8 @@ pub enum Confirm {
     DeleteRemote,
     /// Commande groupée qui modifie les machines (voir `pending_batch`).
     Batch,
+    /// Sonde web de la page de statut.
+    DeleteProbe(Id),
 }
 
 /// Commande groupée en attente de confirmation.
@@ -260,6 +273,12 @@ pub struct App {
     probe: Option<tokio::task::JoinHandle<rackline_core::Result<rackline_core::cache::Snapshot>>>,
     /// Dernière alerte de la liaison, affichée quelques secondes.
     pub toast: Option<(rackline_core::cache::LinkEvent, Instant)>,
+    /// Écran « Page de statut » : lignes, réglages, hôtes publiés.
+    pub status_entries: Vec<super::pagestatut::StatusEntry>,
+    pub status_settings: rackline_core::statut::Settings,
+    pub public_count: usize,
+    /// Ligne choisie avant d'ouvrir un formulaire de l'écran.
+    pub status_selected: usize,
 }
 
 /// Durée d'affichage d'une alerte.
@@ -293,6 +312,10 @@ impl App {
             last_command: String::new(),
             probe: None,
             toast: None,
+            status_entries: Vec::new(),
+            status_settings: Default::default(),
+            public_count: 0,
+            status_selected: 0,
             active_tab: 0,
             status: "Prêt. ? pour l'aide.".into(),
             last_activity: Instant::now(),
@@ -596,6 +619,9 @@ impl App {
         }));
         self.vault_entries = entries;
         self.keys = keys.into_iter().map(|k| (k.id, k.name)).collect();
+        if let Ok(p) = self.ws.db.public_hosts().await {
+            self.public_count = p.len();
+        }
         self.rebuild();
         Ok(())
     }
@@ -988,6 +1014,18 @@ impl App {
                 .unwrap_or("-".into()),
             None => "-".into(),
         };
+        let public = match existing {
+            Some(h) => self
+                .ws
+                .db
+                .public_hosts()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .find(|p| p.host_id == h.id)
+                .map(|p| (p.public_name, p.public_group)),
+            None => None,
+        };
         let key = match existing.and_then(|h| h.ssh_key_id) {
             Some(id) => self
                 .ws
@@ -1026,7 +1064,13 @@ impl App {
                     "Notes",
                     existing.map(|h| h.notes.clone()).unwrap_or_default(),
                 ),
-            ],
+            ]
+            .into_iter()
+            .chain(Self::public_fields(
+                public.as_ref(),
+                existing.map(|h| h.name.as_str()).unwrap_or_default(),
+            ))
+            .collect(),
             focus: 0,
             error: None,
             note: None,
@@ -1069,6 +1113,13 @@ impl App {
                     _ => self.ws.db.create_host(&new).await,
                 }
                 .map_err(|e| e.to_string())?;
+                if form.fields.len() > 10 {
+                    let mut public = form.fields[8..11].to_vec();
+                    if public[1].value.trim().is_empty() {
+                        public[1].value = h.name.clone();
+                    }
+                    self.save_public(h.id, &public).await?;
+                }
                 self.reload().await.map_err(|e| e.to_string())?;
                 if let Some(i) = self
                     .items
@@ -1197,6 +1248,10 @@ impl App {
                 r.map_err(|e| e.to_string())
             }
             FormKind::Backup => Err("formulaire traité à part".into()),
+            FormKind::StatusSettings
+            | FormKind::PublicHost(_)
+            | FormKind::AddProbe
+            | FormKind::EditProbe(_) => self.submit_status(form).await,
             FormKind::Settings => {
                 let lock: u32 = v(7)
                     .parse()
