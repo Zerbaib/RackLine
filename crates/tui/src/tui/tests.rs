@@ -1642,7 +1642,10 @@ async fn commande_groupee() {
     // Machine suivante, sortie complète, retour.
     press(&mut app, &[k(KeyCode::Down)]).await;
     let s = draw(&app);
-    assert!(s.contains("Sortie de srv-test") && s.contains("✓ code de sortie 0"), "{s}");
+    assert!(
+        s.contains("Sortie de srv-test") && s.contains("✓ code de sortie 0"),
+        "{s}"
+    );
     press(&mut app, &[k(KeyCode::Enter)]).await;
     assert!(draw(&app).contains("↵ ou Échap revenir"));
     press(&mut app, &[k(KeyCode::Esc)]).await;
@@ -1696,7 +1699,9 @@ async fn commande_groupee() {
     press(&mut app, &[ctrl('u')]).await;
     typ(&mut app, "fail now").await;
     press(&mut app, &[k(KeyCode::Enter)]).await;
-    assert!(matches!(&app.mode, Mode::Confirm { question, .. } if question.contains("peut les modifier")));
+    assert!(
+        matches!(&app.mode, Mode::Confirm { question, .. } if question.contains("peut les modifier"))
+    );
     assert!(draw(&app).contains("fail now"));
     press(&mut app, &[k(KeyCode::Char('n'))]).await;
     assert_eq!(app.tabs.len(), 2);
