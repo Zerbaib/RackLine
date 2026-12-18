@@ -348,6 +348,28 @@ impl russh::server::Handler for SshServer {
     ) -> Result<(), Self::Error> {
         self.channels.remove(&channel);
         let command = String::from_utf8_lossy(command);
+        // Commandes de test des commandes groupées.
+        if let Some(text) = command.strip_prefix("echo ") {
+            session.channel_success(channel)?;
+            session.data(channel, format!("{text}\n").into_bytes())?;
+            session.eof(channel)?;
+            session.exit_status_request(channel, 0)?;
+            session.close(channel)?;
+            return Ok(());
+        }
+        if command.starts_with("fail") {
+            session.channel_success(channel)?;
+            session.extended_data(channel, 1, b"erreur simulee\n".to_vec())?;
+            session.eof(channel)?;
+            session.exit_status_request(channel, 3)?;
+            session.close(channel)?;
+            return Ok(());
+        }
+        if command.starts_with("sleep") {
+            // Ne répond jamais : sert à tester le délai.
+            session.channel_success(channel)?;
+            return Ok(());
+        }
         let out = if command.contains("#os") {
             LINUX_OUTPUT
         } else if command.starts_with("/system") {
