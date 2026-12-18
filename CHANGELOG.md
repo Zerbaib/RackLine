@@ -12,6 +12,7 @@ Chaque ligne suit le format `X) partie - description;` :
 
 ```diff
 +) cœur - réglages du tunnel avec le seul coffre local (sans joindre la base) et essai d'une configuration (tunnel puis base);
++) tui - premier lancement : tunnel WireGuard optionnel (clé générée ou collée) et essai de la connexion (F2) ; écran de verrouillage : F2 règle le tunnel sans la base;
 ```
 
 ## v1.5.11 (18/12/2026)

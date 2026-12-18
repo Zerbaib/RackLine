@@ -1055,7 +1055,7 @@ pub fn draw_lock(f: &mut Frame, typed: usize, error: Option<&str>) {
         Block::default().style(Style::default().bg(Color::Rgb(18, 22, 28))),
         f.area(),
     );
-    let area = centered(f.area(), 50, 9);
+    let area = centered(f.area(), 62, 9);
     f.render_widget(Clear, area);
     let mut lines = vec![
         Line::raw(""),
@@ -1070,7 +1070,7 @@ pub fn draw_lock(f: &mut Frame, typed: usize, error: Option<&str>) {
     lines.push(match error {
         Some(e) => Line::from(Span::styled(e.to_owned(), Style::default().fg(Color::Red))),
         None => Line::from(Span::styled(
-            "↵ déverrouiller   Échap quitter",
+            "↵ déverrouiller   F2 réglages du tunnel   Échap quitter",
             Style::default().fg(MUTED),
         )),
     });
