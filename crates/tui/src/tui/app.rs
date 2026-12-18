@@ -111,6 +111,12 @@ pub enum FormKind {
     AddCredential,
     ImportKey,
     Settings,
+    /// SFTP : envoyer un fichier local.
+    Upload,
+    /// SFTP : créer un dossier distant.
+    Mkdir,
+    /// SFTP : renommer l'entrée sélectionnée.
+    Rename,
 }
 
 #[derive(Debug, Clone)]
@@ -163,12 +169,27 @@ pub enum Confirm {
     DeleteCategory(Id),
     DeleteCredential(Id),
     DeleteKey(Id),
+    /// SFTP : supprimer l'entrée sélectionnée.
+    DeleteRemote,
 }
 
 /// Onglet : l'accueil (sans session) ou une session SSH.
 pub struct Tab {
     pub title: String,
     pub term: Option<super::term::Term>,
+    pub files: Option<super::files::Browser>,
+}
+
+/// Formulaire d'un seul champ texte.
+pub fn simple_form(kind: FormKind, title: &str, label: &'static str, value: String) -> Form {
+    Form {
+        kind,
+        title: title.into(),
+        fields: vec![Field::text(label, value)],
+        focus: 0,
+        error: None,
+        note: None,
+    }
 }
 
 pub struct App {
@@ -199,6 +220,8 @@ pub struct App {
     pub rx_history: VecDeque<u64>,
     /// Taille de la zone de terminal (colonnes, lignes).
     pub term_size: (u16, u16),
+    /// Dossier local des téléchargements SFTP.
+    pub local_dir: std::path::PathBuf,
     /// Métriques des hôtes, relevées en fond.
     pub metrics: HashMap<Id, HostMetrics>,
     metrics_tx: mpsc::UnboundedSender<MetricsResult>,
@@ -218,6 +241,7 @@ impl App {
             search: String::new(),
             mode: Mode::Normal,
             tabs: vec![Tab {
+                files: None,
                 title: "Accueil".into(),
                 term: None,
             }],
@@ -237,6 +261,7 @@ impl App {
             poste: None,
             poste_at: Instant::now(),
             rx_history: VecDeque::new(),
+            local_dir: super::files::default_local_dir(),
         };
         app.refresh_poste();
         app.reload().await?;
@@ -252,6 +277,7 @@ impl App {
                 self.tabs.push(Tab {
                     title: host.name.clone(),
                     term: Some(super::term::Term::new(shell, cols, rows)),
+                    files: None,
                 });
                 self.active_tab = self.tabs.len() - 1;
                 self.status = match new_key {
@@ -263,6 +289,56 @@ impl App {
                 };
             }
             Err(e) => self.status = format!("{} : {e}", host.name),
+        }
+    }
+
+    /// Ouvre un onglet SFTP sur l'hôte.
+    pub async fn open_files(&mut self, host: Host) {
+        let opened = match self.ws.open_sftp(&host).await {
+            Ok((sftp, key)) => super::files::Browser::new(sftp, self.local_dir.clone())
+                .await
+                .map(|b| (b, key)),
+            Err(e) => Err(e),
+        };
+        match opened {
+            Ok((browser, new_key)) => {
+                self.tabs.push(Tab {
+                    title: format!("⇅ {}", host.name),
+                    term: None,
+                    files: Some(browser),
+                });
+                self.active_tab = self.tabs.len() - 1;
+                self.status = match new_key {
+                    Some(k) => format!(
+                        "{} : première connexion, empreinte enregistrée ({} {}).",
+                        host.name, k.key_type, k.fingerprint
+                    ),
+                    None => format!("SFTP sur {}. Alt+X : fermer.", host.name),
+                };
+            }
+            Err(e) => self.status = format!("{} : {e}", host.name),
+        }
+    }
+
+    /// Navigateur SFTP de l'onglet actif.
+    pub fn active_files_mut(&mut self) -> Option<&mut super::files::Browser> {
+        self.tabs
+            .get_mut(self.active_tab)
+            .and_then(|t| t.files.as_mut())
+    }
+
+    pub fn active_files(&self) -> Option<&super::files::Browser> {
+        self.tabs
+            .get(self.active_tab)
+            .and_then(|t| t.files.as_ref())
+    }
+
+    /// Ferme l'onglet actif (jamais l'accueil).
+    pub fn close_active_tab(&mut self, msg: &str) {
+        if self.active_tab > 0 {
+            self.tabs.remove(self.active_tab);
+            self.active_tab -= 1;
+            self.status = msg.into();
         }
     }
 
@@ -794,6 +870,21 @@ impl App {
                     "Clé {} ({key_type}) importée, partie privée chiffrée.",
                     v(0)
                 ))
+            }
+            FormKind::Upload | FormKind::Mkdir | FormKind::Rename => {
+                let value = v(0);
+                if value.is_empty() {
+                    return Err("valeur vide".into());
+                }
+                let b = self
+                    .active_files_mut()
+                    .ok_or_else(|| "aucune session SFTP active".to_owned())?;
+                let r = match form.kind {
+                    FormKind::Upload => b.upload(std::path::Path::new(&value)).await,
+                    FormKind::Mkdir => b.mkdir(&value).await,
+                    _ => b.rename(&value).await,
+                };
+                r.map_err(|e| e.to_string())
             }
             FormKind::Settings => {
                 let lock: u32 = v(7)

@@ -20,6 +20,7 @@
 | Client SSH intégré, onglets, vérification des empreintes | ✅ |
 | Métriques sans agent (Linux, Proxmox, RouterOS) | ✅ |
 | Tunnel WireGuard intégré, optionnel (sans root ni interface réseau) | ✅ |
+| Transferts de fichiers SFTP (TUI et GUI) | ✅ |
 
 Hôtes pris en charge : Linux (Debian, Ubuntu, AlmaLinux…), Proxmox, MikroTik RouterOS, Cisco IOS, SwOS.
 
@@ -29,7 +30,7 @@ Workspace Cargo en Rust :
 
 | Crate | Rôle |
 |---|---|
-| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, arborescence, espace de travail, métriques de ce poste, client SSH, métriques des hôtes, tunnel WireGuard |
+| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, arborescence, espace de travail, métriques de ce poste, client SSH, SFTP, métriques des hôtes, tunnel WireGuard |
 | `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal |
 | `crates/gui` (`rackline-gui`) | Binaire `rackline-gui` : l'interface graphique (Tauri 2, xterm.js) |
 
@@ -59,6 +60,7 @@ Arbre des hôtes à gauche, onglets et fiche de l'hôte à droite, barre d'état
 | `h` | Aller sur « Ce poste » |
 | `↵` | Connecter l'hôte (onglet SSH) / replier une catégorie |
 | `t` | Nouvelle session sur l'hôte |
+| `f` | Fichiers de l'hôte (SFTP) |
 | `Alt+1..9` | Aller à l'onglet (`Alt+1` : retour à l'arbre) |
 | `w` | Fermer l'onglet d'une session terminée |
 | `Alt+X` | Fermer la session active |
@@ -100,6 +102,19 @@ Dans les formulaires : `Tab` / `↓` champ suivant, `←` `→` pour les listes 
 | TUI | GUI |
 |---|---|
 | ![Session SSH dans la TUI](docs/captures/tui-ssh.png) | ![Session SSH dans la GUI](docs/captures/gui-ssh.png) |
+
+## Transferts de fichiers (SFTP)
+
+Chaque hôte peut s'ouvrir en SFTP dans un onglet, sur la même connexion vérifiée qu'un shell (même empreinte, mêmes identifiants, même tunnel le cas échéant).
+
+- **TUI :** touche `f` sur un hôte. `↵` ouvre un dossier ou récupère un fichier, `⌫` remonte, `u` envoie un fichier local, `m` crée un dossier, `r` renomme, `x` supprime (avec confirmation), `F5` actualise. Les fichiers récupérés vont dans le dossier Téléchargements (sinon le dossier personnel).
+- **GUI :** bouton « ⇅ SFTP » de la barre des onglets. Double-clic pour ouvrir un dossier ou récupérer un fichier, boutons « + Dossier » et « Envoyer », actions ⤓ ✎ ✕ au survol d'une ligne, et glisser-déposer de fichiers pour les envoyer.
+- Les transferts se font par blocs, sans charger le fichier en mémoire (TUI).
+- Coffre verrouillé : la connexion SFTP reste ouverte, mais aucune opération n'est possible avant le déverrouillage.
+
+![TUI : onglet SFTP](docs/captures/tui-sftp.png)
+
+![GUI : onglet SFTP](docs/captures/gui-sftp.png)
 
 ## Métriques des hôtes
 

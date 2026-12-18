@@ -4,6 +4,7 @@
 //! de l'hôte à droite, barre d'état en bas.
 
 mod app;
+mod files;
 mod term;
 mod ui;
 
@@ -274,6 +275,12 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
             _ => Mode::Search,
         },
         Mode::Confirm { question, action } => match k.code {
+            KeyCode::Char('o') | KeyCode::Char('y') if action == Confirm::DeleteRemote => {
+                if let Some(b) = app.active_files_mut() {
+                    app.status = b.delete().await.unwrap_or_else(|e| e.to_string());
+                }
+                Mode::Normal
+            }
             KeyCode::Char('o') | KeyCode::Char('y') => {
                 let back_to_vault =
                     matches!(action, Confirm::DeleteCredential(_) | Confirm::DeleteKey(_));
@@ -282,6 +289,7 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
                     Confirm::DeleteCategory(id) => app.ws.db.delete_category(id).await,
                     Confirm::DeleteCredential(id) => app.ws.db.delete_credential(id).await,
                     Confirm::DeleteKey(id) => app.ws.db.delete_ssh_key(id).await,
+                    Confirm::DeleteRemote => Ok(()),
                 };
                 app.status = match r {
                     Ok(()) => "Supprimé.".into(),
@@ -387,6 +395,10 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
         } else if let Some(bytes) = term::key_bytes(k) {
             term.send(&bytes);
         }
+        return;
+    }
+    if app.active_files_mut().is_some() {
+        files_key(app, k, alt).await;
         return;
     }
     if alt {
@@ -506,6 +518,11 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
                 app.toggle_collapse();
             }
         }
+        KeyCode::Char('f') => {
+            if let Some(h) = app.selected_host().cloned() {
+                app.open_files(h).await;
+            }
+        }
         KeyCode::Char('w') if app.active_tab > 0 => {
             app.tabs.remove(app.active_tab);
             app.active_tab -= 1;
@@ -552,4 +569,81 @@ fn normalize(k: KeyEvent) -> KeyEvent {
         }
         _ => k,
     }
+}
+
+/// Touches de l'onglet SFTP.
+async fn files_key(app: &mut App, k: KeyEvent, alt: bool) {
+    if alt {
+        if k.code == KeyCode::Char('x') {
+            app.close_active_tab("Session SFTP fermée.");
+        }
+        return;
+    }
+    let Some(b) = app.active_files_mut() else {
+        return;
+    };
+    let r = match k.code {
+        KeyCode::Down | KeyCode::Char('j') => {
+            b.move_selection(1);
+            return;
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            b.move_selection(-1);
+            return;
+        }
+        KeyCode::PageDown => {
+            b.move_selection(10);
+            return;
+        }
+        KeyCode::PageUp => {
+            b.move_selection(-10);
+            return;
+        }
+        KeyCode::Enter | KeyCode::Right => b.enter().await,
+        KeyCode::Backspace | KeyCode::Left => b.up().await.map(|()| b.cwd.clone()),
+        KeyCode::Char('d') => b.download().await,
+        KeyCode::F(5) => b.refresh().await.map(|()| "Actualisé.".into()),
+        KeyCode::Char('u') => {
+            let start = format!("{}{}", b.local.display(), std::path::MAIN_SEPARATOR);
+            app.mode = Mode::Form(app::simple_form(
+                FormKind::Upload,
+                " Envoyer un fichier ",
+                "Fichier local",
+                start,
+            ));
+            return;
+        }
+        KeyCode::Char('m') => {
+            app.mode = Mode::Form(app::simple_form(
+                FormKind::Mkdir,
+                " Nouveau dossier ",
+                "Nom",
+                String::new(),
+            ));
+            return;
+        }
+        KeyCode::Char('r') => {
+            if let Some(e) = b.current() {
+                let name = e.name.clone();
+                app.mode = Mode::Form(app::simple_form(
+                    FormKind::Rename,
+                    " Renommer ",
+                    "Nouveau nom",
+                    name,
+                ));
+            }
+            return;
+        }
+        KeyCode::Char('x') | KeyCode::Delete => {
+            if let Some(e) = b.current() {
+                app.mode = Mode::Confirm {
+                    question: format!("Supprimer {} sur l'hôte ?", e.name),
+                    action: Confirm::DeleteRemote,
+                };
+            }
+            return;
+        }
+        _ => return,
+    };
+    app.status = r.unwrap_or_else(|e| e.to_string());
 }

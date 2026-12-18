@@ -127,6 +127,8 @@ pub fn openssh_pem(key: &russh::keys::PrivateKey) -> zeroize::Zeroizing<String> 
 /// taille et se ferme sur `exit`.
 pub struct TestSsh {
     pub port: u16,
+    /// Dossier servi en SFTP (dossier de départ de la session).
+    pub sftp_root: PathBuf,
     pub host_key: crate::ssh::HostKey,
     pub client_key: zeroize::Zeroizing<String>,
 }
@@ -184,9 +186,38 @@ Columns: NAME, VALUE, TYPE
 ";
 pub const SSH_PASSWORD: &str = "secret";
 
-#[derive(Clone)]
 struct SshServer {
     client_key: russh::keys::PublicKey,
+    /// Dossier servi par le sous-système SFTP.
+    sftp_root: PathBuf,
+    /// Canaux ouverts, gardés jusqu'à leur requête (shell, exec, sftp).
+    channels: std::collections::HashMap<russh::ChannelId, russh::Channel<russh::server::Msg>>,
+    /// Canaux relayés vers `sftp-server` (pas d'écho dessus).
+    sftp: std::collections::HashSet<russh::ChannelId>,
+}
+
+impl Clone for SshServer {
+    fn clone(&self) -> Self {
+        Self {
+            client_key: self.client_key.clone(),
+            sftp_root: self.sftp_root.clone(),
+            channels: Default::default(),
+            sftp: Default::default(),
+        }
+    }
+}
+
+/// Chemin du `sftp-server` d'OpenSSH, s'il est installé.
+pub fn sftp_server_bin() -> Option<PathBuf> {
+    [
+        "/usr/lib/openssh/sftp-server",
+        "/usr/libexec/openssh/sftp-server",
+        "/usr/lib/ssh/sftp-server",
+        "/usr/libexec/sftp-server",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|p| p.exists())
 }
 
 impl russh::server::Handler for SshServer {
@@ -218,11 +249,52 @@ impl russh::server::Handler for SshServer {
 
     async fn channel_open_session(
         &mut self,
-        _channel: russh::Channel<russh::server::Msg>,
+        channel: russh::Channel<russh::server::Msg>,
         reply: russh::server::ChannelOpenHandle,
         _session: &mut russh::server::Session,
     ) -> Result<(), Self::Error> {
+        self.channels.insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+
+    /// Sous-système `sftp` : relayé vers le vrai `sftp-server` d'OpenSSH,
+    /// démarré dans `sftp_root`.
+    async fn subsystem_request(
+        &mut self,
+        channel: russh::ChannelId,
+        name: &str,
+        session: &mut russh::server::Session,
+    ) -> Result<(), Self::Error> {
+        let (Some(ch), Some(bin), "sftp") =
+            (self.channels.remove(&channel), sftp_server_bin(), name)
+        else {
+            session.channel_failure(channel)?;
+            return Ok(());
+        };
+        let child = tokio::process::Command::new(bin)
+            .arg("-d")
+            .arg(&self.sftp_root)
+            .current_dir(&self.sftp_root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn();
+        let Ok(mut child) = child else {
+            session.channel_failure(channel)?;
+            return Ok(());
+        };
+        self.sftp.insert(channel);
+        session.channel_success(channel)?;
+        let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+        tokio::spawn(async move {
+            if let (Some(stdin), Some(stdout)) = (stdin, stdout) {
+                let mut io = tokio::io::join(stdout, stdin);
+                let mut stream = ch.into_stream();
+                let _ = tokio::io::copy_bidirectional(&mut stream, &mut io).await;
+            }
+            let _ = child.kill().await;
+        });
         Ok(())
     }
 
@@ -231,6 +303,8 @@ impl russh::server::Handler for SshServer {
         channel: russh::ChannelId,
         session: &mut russh::server::Session,
     ) -> Result<(), Self::Error> {
+        // Le shell est géré par `data` : on lâche le canal.
+        self.channels.remove(&channel);
         session.data(channel, &b"bienvenue sur test\r\n"[..])?;
         Ok(())
     }
@@ -254,6 +328,7 @@ impl russh::server::Handler for SshServer {
         command: &[u8],
         session: &mut russh::server::Session,
     ) -> Result<(), Self::Error> {
+        self.channels.remove(&channel);
         let command = String::from_utf8_lossy(command);
         let out = if command.contains("#os") {
             LINUX_OUTPUT
@@ -276,6 +351,9 @@ impl russh::server::Handler for SshServer {
         data: &[u8],
         session: &mut russh::server::Session,
     ) -> Result<(), Self::Error> {
+        if self.sftp.contains(&channel) {
+            return Ok(());
+        }
         if data.starts_with(b"exit") {
             session.exit_status_request(channel, 0)?;
             session.eof(channel)?;
@@ -303,8 +381,13 @@ pub async fn ssh_server() -> TestSsh {
         .await
         .expect("port local");
     let port = listener.local_addr().expect("adresse").port();
+    let sftp_root = temp_dir("sftp");
+    std::fs::create_dir_all(&sftp_root).expect("dossier sftp");
     let handler = SshServer {
         client_key: client.public_key().clone(),
+        sftp_root: sftp_root.clone(),
+        channels: Default::default(),
+        sftp: Default::default(),
     };
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -320,6 +403,7 @@ pub async fn ssh_server() -> TestSsh {
         port,
         host_key,
         client_key: openssh_pem(&client),
+        sftp_root,
     }
 }
 
