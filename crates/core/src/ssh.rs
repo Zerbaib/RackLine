@@ -79,6 +79,11 @@ impl Shell {
         let _ = self.tx.send(ShellCmd::Close);
     }
 
+    /// Sépare l'envoi (clonable) de la réception des événements.
+    pub fn split(self) -> (ShellWriter, mpsc::UnboundedReceiver<ShellEvent>) {
+        (ShellWriter(self.tx), self.events)
+    }
+
     /// Événements déjà arrivés, sans attendre.
     pub fn drain(&mut self) -> Vec<ShellEvent> {
         let mut out = Vec::new();
@@ -86,6 +91,24 @@ impl Shell {
             out.push(e);
         }
         out
+    }
+}
+
+/// Côté envoi d'un shell, après [`Shell::split`].
+#[derive(Clone)]
+pub struct ShellWriter(mpsc::UnboundedSender<ShellCmd>);
+
+impl ShellWriter {
+    pub fn write(&self, data: &[u8]) {
+        let _ = self.0.send(ShellCmd::Data(data.to_vec()));
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        let _ = self.0.send(ShellCmd::Resize(cols.into(), rows.into()));
+    }
+
+    pub fn close(&self) {
+        let _ = self.0.send(ShellCmd::Close);
     }
 }
 
