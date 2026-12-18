@@ -991,6 +991,97 @@ $("unlock-form").onsubmit = async (e) => {
   }
 };
 
+// ---------- tunnel WireGuard sans la base ----------
+
+// Champs du tunnel : premier lancement et écran de verrouillage.
+function tunnelFieldsHtml(t, hasKey) {
+  return `
+    <label>Adresse dans le tunnel<input name="wg_address" value="${esc(t.address)}" placeholder="10.66.0.3"></label>
+    <label>Keepalive (s)<input name="wg_keepalive" type="number" value="${t.keepalive ?? 25}"></label>
+    <label class="span2">Endpoint du pair (hôte:port)<input name="wg_endpoint" value="${esc(t.endpoint)}" placeholder="vpn.exemple.fr:51820"></label>
+    <label class="span2">Clé publique du pair<input name="wg_peer" value="${esc(t.peer_public_key)}"></label>
+    <label class="span2">AllowedIPs (seulement la base conseillé)<input name="wg_allowed" value="${esc(t.allowed_ips)}" placeholder="10.66.0.1/32"></label>
+    <label class="span2">Clé privée de ce poste${hasKey ? " (vide = inchangée)" : ""}
+      <span class="key-row"><input name="wg_private" type="password" placeholder="${hasKey ? "•••• enregistrée" : "coller la clé, ou générer"}"><button type="button" class="ghost wg-gen">Générer</button></span></label>
+    <div class="span2 wg-pub-box" ${t.public_key ? "" : "hidden"}><span class="muted">Clé publique à déclarer chez le pair :</span><div class="wg-pub">${esc(t.public_key || "")}</div></div>`;
+}
+
+function bindKeyGen(root) {
+  root.querySelector(".wg-gen").onclick = async () => {
+    const [priv, pub] = await invoke("wg_generate");
+    root.querySelector("[name=wg_private]").value = priv;
+    const box = root.querySelector(".wg-pub-box");
+    box.hidden = false;
+    box.querySelector(".wg-pub").textContent = pub;
+  };
+}
+
+function readTunnel(f, enabled) {
+  return {
+    enabled,
+    address: f.get("wg_address") || "",
+    peer_public_key: f.get("wg_peer") || "",
+    endpoint: f.get("wg_endpoint") || "",
+    allowed_ips: f.get("wg_allowed") || "",
+    keepalive: Number(f.get("wg_keepalive") || 0),
+    private_key: f.get("wg_private") || "",
+  };
+}
+
+$("setup-wg-fields").innerHTML = tunnelFieldsHtml({ address: "", endpoint: "", peer_public_key: "", allowed_ips: "", keepalive: 25 }, false);
+bindKeyGen($("setup-wg-fields"));
+$("setup-wg").onchange = (e) => ($("setup-wg-fields").hidden = !e.target.checked);
+
+function setupFormValue() {
+  const f = new FormData($("setup-form"));
+  return {
+    host: f.get("host"), port: Number(f.get("port")), user: f.get("user"), name: f.get("name"),
+    db_password: f.get("db_password"), master: f.get("master"),
+    tunnel: $("setup-wg").checked ? readTunnel(f, true) : null,
+  };
+}
+
+$("setup-test").onclick = async () => {
+  const r = $("setup-test-result");
+  r.className = "muted";
+  r.textContent = "Essai en cours…";
+  try {
+    r.textContent = await invoke("setup_test", { form: setupFormValue() });
+    r.className = "ok";
+  } catch (err) {
+    r.textContent = String(err);
+    r.className = "bad";
+  }
+};
+
+$("btn-lock-tunnel").onclick = async () => {
+  const password = $("unlock-password").value;
+  $("unlock-error").textContent = "";
+  if (!password) {
+    $("unlock-error").textContent = "Tapez d'abord le mot de passe maître.";
+    return;
+  }
+  let t;
+  try {
+    t = await invoke("local_tunnel", { password });
+  } catch (err) {
+    $("unlock-error").textContent = String(err).includes("incorrect") ? "Mot de passe incorrect" : String(err);
+    return;
+  }
+  modal("Réglages du tunnel", `<form>
+      <p class="muted small-hint">Coffre local ouvert avec le mot de passe maître. La base n'est pas nécessaire.</p>
+      <label class="check"><input type="checkbox" name="wg_enabled" ${t.tunnel.enabled ? "checked" : ""}> Tunnel WireGuard activé</label>
+      <div class="grid2">${tunnelFieldsHtml({ ...t.tunnel, public_key: t.public_key }, t.has_private_key)}</div>
+    </form>`, async (f) => {
+    await invoke("save_local_tunnel", { password, tunnel: readTunnel(f, f.get("wg_enabled") === "on") });
+    $("unlock-password").value = "";
+    $("lock-screen").hidden = true;
+    await reload();
+    refreshPoste();
+  }, "Enregistrer et déverrouiller");
+  bindKeyGen($("modal-body"));
+};
+
 $("setup-form").onsubmit = async (e) => {
   e.preventDefault();
   const f = new FormData(e.target);
@@ -1000,7 +1091,7 @@ $("setup-form").onsubmit = async (e) => {
     return;
   }
   try {
-    await invoke("setup", { form: { host: f.get("host"), port: Number(f.get("port")), user: f.get("user"), name: f.get("name"), db_password: f.get("db_password"), master: f.get("master") } });
+    await invoke("setup", { form: setupFormValue() });
     $("setup-screen").hidden = true;
     await reload();
   } catch (err) {

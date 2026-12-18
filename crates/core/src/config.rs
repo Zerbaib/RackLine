@@ -155,7 +155,88 @@ impl Config {
     }
 }
 
+/// Réglages du tunnel tels que saisis (premier lancement, écran de
+/// verrouillage, réglages). La clé privée vide laisse l'actuelle ;
+/// `générer` en crée une nouvelle.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TunnelInput {
+    pub enabled: bool,
+    pub address: String,
+    pub peer_public_key: String,
+    pub endpoint: String,
+    pub allowed_ips: String,
+    pub keepalive: u16,
+    #[serde(default)]
+    pub private_key: String,
+}
+
 impl Config {
+    /// Ouvre seulement le coffre local d'une configuration existante :
+    /// de quoi régler le tunnel sans joindre la base.
+    pub fn open_local(path: &Path, password: &str) -> Result<(Self, MasterKey)> {
+        let config = Self::load(path)?;
+        let meta = config.vault.local.as_ref().ok_or_else(|| {
+            Error::Config("aucun coffre local : faites d'abord le premier lancement".into())
+        })?;
+        let key = meta.unlock(password.as_bytes())?;
+        Ok((config, key))
+    }
+
+    /// Réglages actuels du tunnel (sans la clé privée).
+    pub fn tunnel_input(&self) -> TunnelInput {
+        let t = &self.tunnel;
+        TunnelInput {
+            enabled: t.enabled,
+            address: t.address.clone(),
+            peer_public_key: t.peer_public_key.clone(),
+            endpoint: t.endpoint.clone(),
+            allowed_ips: t.allowed_ips.clone(),
+            keepalive: t.keepalive,
+            private_key: String::new(),
+        }
+    }
+
+    /// Applique des réglages du tunnel saisis, après vérification.
+    pub fn apply_tunnel(&mut self, key: &MasterKey, input: &TunnelInput) -> Result<()> {
+        if !input.private_key.trim().is_empty() {
+            self.set_wg_key_input(key, &input.private_key)?;
+        }
+        let t = &mut self.tunnel;
+        t.enabled = input.enabled;
+        t.address = input.address.trim().into();
+        t.peer_public_key = input.peer_public_key.trim().into();
+        t.endpoint = input.endpoint.trim().into();
+        t.allowed_ips = input.allowed_ips.trim().into();
+        t.keepalive = input.keepalive;
+        if t.enabled {
+            if t.private_key.is_none() {
+                return Err(Error::Invalid(
+                    "tunnel activé sans clé privée WireGuard".into(),
+                ));
+            }
+            crate::tunnel::check(t)?;
+        }
+        Ok(())
+    }
+
+    /// Clé privée WireGuard saisie (base64) ou `générer`.
+    pub fn set_wg_key_input(&mut self, key: &MasterKey, value: &str) -> Result<()> {
+        let value = value.trim();
+        let private = if value == "générer" {
+            crate::tunnel::generate_keypair()?.0
+        } else {
+            crate::tunnel::parse_key(value)?;
+            zeroize::Zeroizing::new(value.to_owned())
+        };
+        self.set_wg_private_key(key, &private)
+    }
+
+    /// Clé publique WireGuard de ce poste, à déclarer chez le pair.
+    pub fn wg_public_key(&self, key: &MasterKey) -> Option<String> {
+        let private = self.wg_private_key(key).ok()?;
+        crate::tunnel::public_key(&private).ok()
+    }
+
     /// Ouvre le coffre local avec le mot de passe maître ; le crée s'il
     /// n'existe pas encore (premier lancement).
     pub fn unlock_local(&mut self, password: &[u8]) -> Result<MasterKey> {
@@ -230,6 +311,69 @@ fn write_private(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Réglages du tunnel avec le seul coffre local (sans la base).
+    #[test]
+    fn tunnel_sans_la_base() {
+        let dir = std::env::temp_dir().join(format!("rackline-tun-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        // Pas encore de configuration : rien à ouvrir.
+        assert!(matches!(
+            Config::open_local(&dir.join("absent.toml"), "x"),
+            Err(Error::Config(_))
+        ));
+        let mut c = Config::default();
+        let key = c
+            .unlock_local_with(b"maitre", KdfParams::insecure_for_tests())
+            .unwrap();
+        c.save(&path).unwrap();
+        assert!(matches!(
+            Config::open_local(&path, "faux"),
+            Err(Error::BadPassword)
+        ));
+        let (mut c, key2) = Config::open_local(&path, "maitre").unwrap();
+        assert_eq!(key2.expose_for_tests(), key.expose_for_tests());
+        assert!(c.wg_public_key(&key).is_none());
+        let (_, peer) = crate::tunnel::generate_keypair().unwrap();
+        let mut input = TunnelInput {
+            enabled: true,
+            address: " 10.66.0.3 ".into(),
+            peer_public_key: peer.clone(),
+            endpoint: "vpn.exemple.fr:51820".into(),
+            allowed_ips: "10.66.0.1/32".into(),
+            keepalive: 25,
+            private_key: String::new(),
+        };
+        // Activé sans clé privée : refusé.
+        assert!(matches!(
+            c.apply_tunnel(&key, &input),
+            Err(Error::Invalid(_))
+        ));
+        input.private_key = "pas-une-cle".into();
+        assert!(c.apply_tunnel(&key, &input).is_err());
+        input.private_key = "générer".into();
+        c.apply_tunnel(&key, &input).unwrap();
+        let pk = c.wg_public_key(&key).unwrap();
+        assert_eq!(c.tunnel.address, "10.66.0.3");
+        // Clé vide : l'actuelle est gardée.
+        input.private_key.clear();
+        c.apply_tunnel(&key, &input).unwrap();
+        assert_eq!(c.wg_public_key(&key).unwrap(), pk);
+        let back = c.tunnel_input();
+        assert!(back.enabled && back.private_key.is_empty());
+        assert_eq!(back.peer_public_key, peer);
+        // Clé collée.
+        let (private, public) = crate::tunnel::generate_keypair().unwrap();
+        c.set_wg_key_input(&key, &private).unwrap();
+        assert_eq!(c.wg_public_key(&key).unwrap(), public);
+        // Mauvaise clé du pair.
+        input.peer_public_key = "x".into();
+        assert!(c.apply_tunnel(&key, &input).is_err());
+        // Désactivé : pas de vérification.
+        input.enabled = false;
+        c.apply_tunnel(&key, &input).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn tunnel_disabled_by_default() {

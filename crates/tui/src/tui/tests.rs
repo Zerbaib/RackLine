@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use anyhow::Result;
+use rackline_core::config::Config;
 use rackline_core::testing;
 use rackline_core::workspace::Workspace;
 use ratatui::Terminal;
@@ -601,6 +602,7 @@ async fn first_run_setup() {
         field(&parts.user),
         field(&name),
         field(&parts.password),
+        vec![ev(KeyCode::Tab); 7], // tunnel WireGuard laissé désactivé
         field("m1"),
         field("m2"),
         vec![ev(KeyCode::Enter)], // mots de passe différents
@@ -2058,4 +2060,81 @@ async fn retour_de_la_base() {
     let mut t = terminal();
     t.draw(|f| ui::draw(f, &app)).unwrap();
     assert!(screen(&t).contains("Base MariaDB de retour"));
+}
+
+/// Premier lancement avec un tunnel : clé générée, essai (F2) puis
+/// création ; la base reste en direct (hors AllowedIPs).
+#[tokio::test]
+async fn premier_lancement_avec_tunnel() {
+    let Some(base) = testing::server_url() else {
+        return;
+    };
+    let parts = testing::parse_server_url(&base).unwrap();
+    let name = testing::create_database().await.unwrap();
+    let path = testing::temp_dir("tui-setup-wg").join("config.toml");
+    let (_, peer) = rackline_core::tunnel::generate_keypair().unwrap();
+    let mut t = terminal();
+    let field = |v: &str| {
+        let mut e = vec![Event::Key(ctrl('u'))];
+        e.extend(text(v));
+        e.push(ev(KeyCode::Tab));
+        e
+    };
+    let mut events = script(vec![
+        field(&parts.host),
+        field(&parts.port.to_string()),
+        field(&parts.user),
+        field(&name),
+        field(&parts.password),
+        vec![ev(KeyCode::Right), ev(KeyCode::Tab)], // tunnel activé
+        field("10.66.0.3"),
+        field("127.0.0.1:9"),
+        field("pas-une-cle"),
+        field("10.66.0.9/32"),
+        field("x"),
+        field("générer"),
+        field("m1"),
+        field("m1"),
+        vec![ev(KeyCode::F(2))], // keepalive invalide
+        vec![ev(KeyCode::Up); 4],
+        vec![Event::Key(ctrl('u'))],
+        text("25"),
+        vec![ev(KeyCode::F(2))], // clé du pair invalide
+        vec![ev(KeyCode::Up), ev(KeyCode::Up), Event::Key(ctrl('u'))],
+        text(&peer),
+        vec![ev(KeyCode::F(2))], // essai réussi
+        vec![ev(KeyCode::Enter), ev(KeyCode::Char('q'))],
+    ]);
+    let r = main_loop(&mut t, &path, &mut events).await;
+    assert!(r.is_ok(), "{}", screen(&t));
+    let c = Config::load(&path).unwrap();
+    assert!(c.tunnel.enabled && c.tunnel.private_key.is_some());
+    assert_eq!(c.tunnel.peer_public_key, peer);
+    assert_eq!(c.tunnel.keepalive, 25);
+}
+
+/// Écran de verrouillage : F2 ouvre les réglages du tunnel avec le seul
+/// coffre local, ↵ enregistre puis déverrouille.
+#[tokio::test]
+async fn reglages_du_tunnel_au_verrouillage() {
+    let Some(path) = config().await else { return };
+    let mut t = terminal();
+    let mut events = script(vec![
+        vec![ev(KeyCode::F(2))], // mot de passe vide
+        text("faux"),
+        vec![ev(KeyCode::F(2))], // mot de passe incorrect
+        vec![ev(KeyCode::Backspace); 4],
+        text(MASTER),
+        vec![ev(KeyCode::F(2)), ev(KeyCode::Esc)], // retour à l'écran
+        vec![ev(KeyCode::F(2)), ev(KeyCode::Right), ev(KeyCode::Enter)], // activé sans clé
+        vec![
+            ev(KeyCode::Left),
+            ev(KeyCode::Enter),
+            ev(KeyCode::Char('q')),
+        ],
+    ]);
+    tui_loop(&mut t, &path, &mut events, None, None)
+        .await
+        .unwrap();
+    assert!(!Config::load(&path).unwrap().tunnel.enabled);
 }

@@ -60,6 +60,7 @@ async fn premier_lancement() {
         name: db.into(),
         db_password: parts.password.clone(),
         master: master.into(),
+        tunnel: None,
     };
     assert!(matches!(
         s.setup(form("", &name)).await,
@@ -749,4 +750,59 @@ async fn mode_hors_ligne() {
     let v = s.link().await.unwrap();
     assert!(matches!(v.link, LinkState::Expired { .. }));
     assert!(matches!(s.tree().await, Err(Error::Offline(_))));
+}
+
+/// Premier lancement : essai de la configuration ; écran de verrouillage :
+/// réglages du tunnel avec le seul coffre local.
+#[tokio::test]
+async fn tunnel_sans_la_base() {
+    use rackline_core::config::TunnelInput;
+    let Some(base) = testing::server_url() else {
+        return;
+    };
+    let parts = testing::parse_server_url(&base).unwrap();
+    let name = testing::create_database().await.unwrap();
+    let dir = testing::temp_dir("gui-tunnel");
+    let s = GuiState::new(dir.join("config.toml"));
+    let (_, peer) = rackline_core::tunnel::generate_keypair().unwrap();
+    let mut form = SetupForm {
+        host: parts.host.clone(),
+        port: parts.port,
+        user: parts.user.clone(),
+        name,
+        db_password: parts.password.clone(),
+        master: "m".into(),
+        tunnel: Some(TunnelInput {
+            enabled: true,
+            address: "10.66.0.3".into(),
+            peer_public_key: peer,
+            endpoint: "127.0.0.1:9".into(),
+            allowed_ips: "10.66.0.9/32".into(),
+            keepalive: 25,
+            private_key: String::new(),
+        }),
+    };
+    // Tunnel activé sans clé : refusé avant tout essai.
+    assert!(matches!(
+        s.setup_test(form.clone()).await,
+        Err(Error::Invalid(_))
+    ));
+    form.tunnel.as_mut().unwrap().private_key = "générer".into();
+    let msg = s.setup_test(form.clone()).await.unwrap();
+    assert!(msg.contains("MariaDB"), "{msg}");
+    assert!(!s.config_path.exists(), "l'essai n'écrit rien");
+    s.setup(form).await.unwrap();
+    s.lock().await;
+    // Écran de verrouillage : coffre local seulement.
+    assert!(matches!(
+        s.local_tunnel("faux").await,
+        Err(Error::BadPassword)
+    ));
+    let t = s.local_tunnel("m").await.unwrap();
+    assert!(t.tunnel.enabled && t.has_private_key && !t.public_key.is_empty());
+    let mut input = t.tunnel;
+    input.enabled = false;
+    s.save_local_tunnel("m", input).await.unwrap();
+    assert!(s.status().await.unlocked);
+    assert!(!Config::load(&s.config_path).unwrap().tunnel.enabled);
 }

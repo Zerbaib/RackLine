@@ -369,21 +369,13 @@ impl Workspace {
     /// Clé publique WireGuard de Rackline (à déclarer chez le pair), si
     /// une clé privée est enregistrée.
     pub fn wg_public_key(&self) -> Option<String> {
-        let private = self.config.wg_private_key(&self.keys.local).ok()?;
-        crate::tunnel::public_key(&private).ok()
+        self.config.wg_public_key(&self.keys.local)
     }
 
     /// Enregistre la clé privée WireGuard (chiffrée). `générer` crée une
     /// nouvelle paire de clés.
     pub fn set_wg_private_key(&mut self, value: &str) -> Result<()> {
-        let value = value.trim();
-        let private = if value == "générer" {
-            crate::tunnel::generate_keypair()?.0
-        } else {
-            crate::tunnel::parse_key(value)?;
-            zeroize::Zeroizing::new(value.to_owned())
-        };
-        self.config.set_wg_private_key(&self.keys.local, &private)
+        self.config.set_wg_key_input(&self.keys.local, value)
     }
 
     /// Enregistre la configuration locale.
@@ -626,6 +618,35 @@ async fn connect(config: &Config, local: &MasterKey) -> Result<(Result<Db>, Opti
     Ok((db, tunnel))
 }
 
+/// Essaie une configuration sans l'ouvrir : tunnel (s'il est activé),
+/// puis base. Rend un résumé à afficher.
+pub async fn test_connection(config: &Config, local: &MasterKey) -> Result<String> {
+    let (db, tunnel) = connect(config, local).await?;
+    let db = match db {
+        Ok(db) => db,
+        Err(e) => {
+            return Err(match tunnel.map(|t| t.status().handshake) {
+                Some(None) => Error::Offline(format!(
+                    "aucune poignée de main WireGuard : vérifiez l'endpoint, la clé du pair et la clé publique déclarée chez lui ({e})"
+                )),
+                _ => e,
+            });
+        }
+    };
+    let version: String = sqlx::query_scalar("SELECT VERSION()")
+        .fetch_one(db.pool())
+        .await?;
+    db.close().await;
+    let mut parts = Vec::new();
+    match tunnel.map(|t| t.status().handshake) {
+        Some(Some(_)) => parts.push("✓ poignée de main WireGuard".to_owned()),
+        Some(None) => parts.push("tunnel monté, mais la base ne passe pas par lui".to_owned()),
+        None => {}
+    }
+    parts.push(format!("✓ MariaDB {version} joint"));
+    Ok(parts.join(" · "))
+}
+
 /// Cause courte d'une panne, pour les alertes.
 fn short_reason(raw: &str) -> String {
     let l = raw.to_lowercase();
@@ -834,12 +855,42 @@ mod tests {
         let Some(path) = testing::test_config(&dir, "maitre").await else {
             return;
         };
+        // Essai de la configuration directe, puis d'une base injoignable.
+        let (c, k) = Config::open_local(&path, "maitre").unwrap();
+        let msg = test_connection(&c, &k).await.unwrap();
+        assert!(msg.starts_with("✓ MariaDB"), "{msg}");
+        let mut bad = c.clone();
+        bad.database.port = 1;
+        assert!(test_connection(&bad, &k).await.is_err());
         // Le pair relaie MariaDB (3306) et un serveur SSH (22).
         let peer = testing::wg_peer().await;
         testing::route_db_through(&path, "maitre", &peer);
         let srv = testing::ssh_server().await;
         peer.tunnel
             .listen(22, SocketAddr::from((Ipv4Addr::LOCALHOST, srv.port)));
+        let (c, k) = Config::open_local(&path, "maitre").unwrap();
+        let msg = test_connection(&c, &k).await.unwrap();
+        assert!(msg.contains("poignée de main"), "{msg}");
+        // Le pair ne relaie pas ce port : pas de base, poignée signalée.
+        let mut other = c.clone();
+        other.database.port = 3307;
+        let e = test_connection(&other, &k).await.unwrap_err();
+        assert!(
+            e.to_string().contains("MariaDB") || e.to_string().contains("base"),
+            "{e}"
+        );
+        // Base hors AllowedIPs : le tunnel est monté mais pas utilisé.
+        let mut direct = c.clone();
+        let orig = Config::load(
+            &testing::test_config(&testing::temp_dir("ws-wg2"), "maitre")
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        direct.database.host = orig.database.host.clone();
+        direct.database.port = orig.database.port;
+        let msg = test_connection(&direct, &k).await.unwrap();
+        assert!(msg.contains("ne passe pas"), "{msg}");
         let ws = Workspace::open(&path, "maitre").await.unwrap();
         assert!(ws.tunnel_status().unwrap().up());
         let key = ws.key().clone();
