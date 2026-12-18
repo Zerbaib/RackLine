@@ -71,7 +71,7 @@ Chaque version publiée sur la page [Releases](https://github.com/Zerbaib/RackLi
 | Fichier | Contenu |
 |---|---|
 | `rackline-<version>-linux-x86_64.tar.gz` | `rackline`, `rl` et `rackline-gui`, avec le README et le CHANGELOG |
-| `Rackline_<version>_amd64.deb`, `Rackline-<version>-1.x86_64.rpm`, `Rackline_<version>_amd64.AppImage` | la GUI en paquet Debian/Ubuntu, Fedora/Alma, ou autonome |
+| `Rackline_<version>_amd64.deb`, `Rackline-<version>-1.x86_64.rpm`, `Rackline_<version>_amd64.AppImage` | Debian/Ubuntu et Fedora/Alma : `rackline`, `rl` et `rackline-gui` dans `/usr/bin` ; AppImage : la GUI seule, autonome |
 | `rackline-<version>-windows-x86_64.zip` | `rackline.exe`, `rl.exe` et `rackline-gui.exe` |
 | `Rackline_<version>_x64-setup.exe` | l'installeur Windows de la GUI |
 | `SHA256SUMS` | les empreintes de tous les fichiers |
@@ -80,7 +80,7 @@ Pour publier une version (sur `main`, après fusion de `dev`) :
 
 ```sh
 # 1. même numéro dans Cargo.toml ([workspace.package]) et crates/gui/tauri.conf.json
-# 2. une section "## v1.1" dans le CHANGELOG (elle devient la note de version)
+# 2. une section "## v1.1.0" (ou "## v1.1") dans le CHANGELOG : elle devient la note de version
 git tag v1.1.0 && git push origin v1.1.0
 ```
 
