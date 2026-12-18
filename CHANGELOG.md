@@ -8,7 +8,7 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
-## v1.3.0 (en cours)
+## v1.4.0 (en cours)
 
 ```diff
 +) cœur - mode hors ligne : cache local chiffré de la base, utilisable 30 min après le dernier contact (lecture seule), lancement possible hors ligne;
@@ -16,6 +16,17 @@ Chaque ligne suit le format `X) partie - description;` :
 +) tui - mode hors ligne : bandeau et pastille de la base, alertes (chute, fin du cache, retour), journal (J), nouvel essai (R), modifications bloquées;
 +) gui - mode hors ligne : pastille et bandeau de la base, alertes, journal, bouton Réessayer, boutons de modification désactivés;
 +) doc - README : section « Mode hors ligne »;
+```
+
+## v1.3.6 (18/12/2026)
+
+```diff
++) paquets - dépôt APT signé sur GitHub Pages : « apt update && apt upgrade » met Rackline à jour;
++) scripts - depot-apt.sh construit le dépôt (InRelease, Release.gpg, clé publique, page d'accueil) à partir des .deb;
++) ci - Release : job « Dépôt APT » après la release, garde les 5 dernières versions et pousse la branche gh-pages;
++) ci - le dépôt APT est testé à chaque essai du workflow : installation de la version précédente puis mise à jour avec apt;
+~) docs - README : ajout du dépôt APT sur une machine et mise en place de la clé de signature;
+~) version - 1.3.6;
 ```
 
 ## v1.2.3 (18/12/2026)
