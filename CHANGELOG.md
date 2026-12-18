@@ -8,6 +8,16 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.0.1 (en cours)
+
+```diff
+~) ci - Release : une release déjà créée à la main pour le tag est complétée au lieu de faire échouer la publication;
+~) paquets - le .deb et le .rpm installent aussi rackline et rl dans /usr/bin (seule la GUI était installée);
++) ci - Release vérifie que le .deb et le .rpm contiennent rackline, rl et rackline-gui;
+~) ci - note de version : section « ## vX.Y.Z » du CHANGELOG si elle existe, sinon « ## vX.Y »;
+~) version - 1.0.1;
+```
+
 ## v1.0 (18/12/2026)
 
 ```diff

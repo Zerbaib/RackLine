@@ -1,0 +1,18 @@
+{
+  "bundle": {
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/bin/rackline": "../../target/release/rackline",
+          "/usr/bin/rl": "../../target/release/rl"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/usr/bin/rackline": "../../target/release/rackline",
+          "/usr/bin/rl": "../../target/release/rl"
+        }
+      }
+    }
+  }
+}
