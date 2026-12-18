@@ -381,6 +381,9 @@ Il est monté entièrement en espace utilisateur, **sans droits root ni interfac
 - **Ce qui passe par le tunnel :** MariaDB, les sessions SSH et les métriques des hôtes, dès que leur adresse IPv4 est dans `AllowedIPs`. Les autres adresses restent en direct.
 - **Réglages :** touche `S` dans la TUI, ⚙ dans la GUI. Adresse dans le tunnel, clé publique et endpoint du pair, AllowedIPs, keepalive.
 - **Clé privée :** collez-la en base64, ou tapez `générer` pour créer une nouvelle paire. Elle est chiffrée dans le fichier local, et la clé publique à déclarer chez le pair s'affiche dans les réglages.
+- **Sans joindre la base :** quand la base n'est joignable qu'à travers le tunnel, on le règle avant d'y accéder.
+  - **Au premier lancement :** cochez « Passer par un tunnel WireGuard » dans la GUI, ou passez le tunnel à « activé » dans la TUI. Collez la clé privée ou générez-la ; la clé publique à déclarer chez le pair s'affiche. « Tester la connexion » (`F2` dans la TUI) vérifie la poignée de main puis la base avant de créer le coffre.
+  - **Sur l'écran de verrouillage :** tapez le mot de passe maître puis « ⚙ Réglages du tunnel » (`F2` dans la TUI). Seul le coffre local est ouvert ; « Enregistrer et déverrouiller » monte ensuite le tunnel et joint la base.
 - **Quand il s'applique :** au prochain déverrouillage. Le verrouillage libère le tunnel, mais les sessions SSH ouvertes à travers lui continuent.
 - **État :** la barre du haut affiche `● wg 10.66.0.2 · poignée il y a 12 s` quand le tunnel est actif, `◌ … sans poignée de main` si le pair ne répond pas, et `○ direct` quand il est désactivé.
 
