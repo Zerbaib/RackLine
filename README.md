@@ -30,6 +30,7 @@
 | Sauvegarde chiffrée `.rlbak` : export et restauration (fusion ou remplacement) | ✅ |
 | Releases automatiques : binaires et paquets Linux et Windows à chaque tag | ✅ |
 | Mode hors ligne : cache chiffré de la base pendant 30 min, alertes et nouvel essai automatique | ✅ |
+| Dépôt APT signé : mise à jour par `apt update && apt upgrade` | ✅ |
 
 Hôtes pris en charge : Linux (Debian, Ubuntu, AlmaLinux…), Proxmox, MikroTik RouterOS, Cisco IOS, SwOS.
 
@@ -86,6 +87,38 @@ git tag v1.2.0 && git push origin v1.2.0
 ```
 
 Le workflow `Release` vérifie que le tag correspond aux numéros de version, compile sous Linux et Windows, puis crée la release avec tous les fichiers. Il tourne aussi à la main (onglet Actions) ou sur une PR qui le modifie : il produit alors les fichiers en artefacts sans rien publier.
+
+### Dépôt APT (Debian, Ubuntu)
+
+Chaque tag publie aussi un dépôt APT signé sur GitHub Pages : <https://zerbaib.github.io/RackLine>. À ajouter une seule fois sur chaque machine :
+
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://zerbaib.github.io/RackLine/rackline.gpg | sudo tee /etc/apt/keyrings/rackline.gpg > /dev/null
+echo "deb [signed-by=/etc/apt/keyrings/rackline.gpg] https://zerbaib.github.io/RackLine stable main" \
+  | sudo tee /etc/apt/sources.list.d/rackline.list
+sudo apt update
+sudo apt install rackline        # remplace aussi un .deb installé à la main
+```
+
+Ensuite, `sudo apt update && sudo apt upgrade` installe chaque nouvelle version de Rackline (`rackline`, `rl` et `rackline-gui`). Le dépôt garde les 5 dernières versions : `sudo apt install rackline=1.2.3` revient à une version précédente.
+
+Le dépôt est construit par `scripts/depot-apt.sh` (distribution `stable`, composant `main`, fichiers `InRelease` et `Release.gpg` signés) dans le job « Dépôt APT » du workflow `Release`, qui l'installe puis le met à jour avec apt avant de le pousser sur la branche `gh-pages`. Hors tag, il est construit et testé avec une clé jetable, sans rien publier.
+
+Mise en place, une seule fois, par le propriétaire du dépôt GitHub :
+
+```sh
+# 1. clé de signature sans phrase de passe (Linux, WSL ou Git Bash)
+export GNUPGHOME=$(mktemp -d)
+gpg --batch --passphrase '' --quick-gen-key "Rackline APT" rsa4096 sign never
+gpg --armor --export-secret-keys "Rackline APT" > rackline-apt-privee.asc
+# 2. contenu du fichier -> secret APT_GPG_PRIVATE_KEY
+#    (Settings > Secrets and variables > Actions), ou : gh secret set APT_GPG_PRIVATE_KEY < rackline-apt-privee.asc
+# 3. garder une copie hors ligne, puis effacer le fichier et le dossier
+rm -rf rackline-apt-privee.asc "$GNUPGHOME"
+```
+
+Après le premier tag publié, activer Pages : Settings > Pages > « Deploy from a branch », branche `gh-pages`, dossier `/ (root)`. Changer de clé oblige chaque machine à retélécharger `rackline.gpg`.
 
 ### Compiler et installer
 
