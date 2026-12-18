@@ -1,0 +1,33 @@
+[package]
+name = "rackline-core"
+description = "Cœur partagé de Rackline : modèle, coffre, base, tunnel, SSH, métriques"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# Outils de test partagés avec les autres crates.
+testing = []
+
+[dependencies]
+toml.workspace = true
+dirs.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+argon2 = "0.6.0"
+chacha20poly1305 = "0.11.0"
+zeroize = { version = "1.9.2", features = ["derive"] }
+hex = "0.4.3"
+getrandom = "0.4.4"
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network", "component"] }
+russh = { version = "0.66", default-features = false, features = ["ring", "rsa", "flate2"] }
+boringtun = { version = "0.7", default-features = false }
+smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "socket-tcp"] }
+base64 = "0.22"
+sqlx = { version = "0.8.6", default-features = false, features = ["mysql", "runtime-tokio", "tls-rustls-ring-webpki", "migrate", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
+russh-sftp = "4"
+roxmltree = "0.21.3"

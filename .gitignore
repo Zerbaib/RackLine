@@ -1,0 +1,6 @@
+/target
+**/node_modules
+*.swp
+.DS_Store
+.env
+crates/gui/gen/

@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Rackline</title>
+  <link rel="stylesheet" href="vendor/xterm/xterm.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Barre du haut -->
+  <header id="topbar">
+    <div class="brand"><span class="logo">▤</span> Rackline</div>
+    <div class="pill" id="tunnel-pill" title="Tunnel WireGuard"><span class="dot"></span><span id="tunnel-text">tunnel</span></div>
+    <div class="pill" id="db-pill" title="Base MariaDB"><span class="dot ok"></span><span id="db-text">MariaDB</span></div>
+    <div class="pill host-pill" id="poste-pill" title="Machine qui héberge Rackline" hidden><span class="dot ok"></span><span id="poste-text"></span></div>
+    <div class="search">
+      <input id="search" type="search" placeholder="Rechercher un hôte, une IP…   Ctrl+K" autocomplete="off">
+    </div>
+    <button class="ghost" id="btn-vault" title="Identifiants et clés SSH">🔑 Coffre</button>
+    <button class="ghost" id="btn-settings" title="Réglages">⚙ Réglages</button>
+    <button class="danger" id="btn-lock" title="Verrouiller le coffre">🔒 Verrouiller</button>
+  </header>
+
+  <main id="layout">
+    <!-- Arborescence -->
+    <aside id="sidebar">
+      <div class="side-actions">
+        <button id="btn-add-host">+ Hôte</button>
+        <button id="btn-add-cat" class="ghost">+ Catégorie</button>
+        <button id="btn-import" class="ghost icon" title="Importer des hôtes (~/.ssh/config, mRemoteNG)">⇩</button>
+      </div>
+      <div id="poste-card" class="local" hidden>
+        <div class="t"><span class="dot ok"></span><span id="pc-name">⌂ Ce poste</span><span class="muted os" id="pc-os"></span></div>
+        <div class="s">
+          <span>CPU</span><div class="mini"><i id="pc-cpu"></i></div><span id="pc-cpu-v"></span>
+          <span>RAM</span><div class="mini"><i id="pc-ram"></i></div><span id="pc-ram-v"></span>
+          <span>Disque</span><div class="mini"><i id="pc-disk"></i></div><span id="pc-disk-v"></span>
+        </div>
+      </div>
+      <div id="tree" class="tree" tabindex="0"></div>
+    </aside>
+
+    <!-- Sessions -->
+    <section id="center">
+      <nav id="tabs">
+        <div id="tab-list"></div>
+        <button class="tab-btn" id="btn-new-tab" title="Nouvel onglet">＋</button>
+        <div class="spacer"></div>
+        <button class="tab-btn" id="btn-split" title="Vue divisée">◫ Diviser</button>
+        <button class="tab-btn" id="btn-sftp" title="Transfert de fichiers">⇅ SFTP</button>
+      </nav>
+      <div id="sessions">
+        <div id="welcome" class="welcome">
+          <h1>Bienvenue dans Rackline</h1>
+          <p>Choisissez un hôte dans l'arbre, puis <kbd>Entrée</kbd> ou un double-clic pour ouvrir une session.</p>
+          <p class="muted"><kbd>Ctrl</kbd>+<kbd>K</kbd> rechercher · <kbd>Ctrl</kbd>+<kbd>L</kbd> verrouiller</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Fiche de l'hôte -->
+    <aside id="details">
+      <div id="detail-empty" class="muted center">Aucun hôte sélectionné</div>
+      <div id="poste-detail" hidden>
+        <div class="detail-head">
+          <span class="dot big ok"></span>
+          <div><h2 id="p-name"></h2><div class="muted">Machine qui héberge Rackline</div></div>
+          <span class="badge">local</span>
+        </div>
+        <dl class="facts">
+          <dt>Système</dt><dd id="p-os"></dd>
+          <dt>Noyau</dt><dd id="p-kernel"></dd>
+          <dt>CPU</dt><dd id="p-cpu-model"></dd>
+          <dt>Uptime</dt><dd id="p-uptime"></dd>
+          <dt>Charge</dt><dd id="p-load"></dd>
+        </dl>
+        <h3 id="p-cpu-title">CPU</h3>
+        <div class="cores" id="p-cores"></div>
+        <div class="meter"><span>RAM</span><div class="bar"><i id="p-ram"></i></div><b id="p-ram-v"></b></div>
+        <div class="meter"><span>Swap</span><div class="bar"><i id="p-swap"></i></div><b id="p-swap-v"></b></div>
+        <h3>Disques</h3>
+        <table class="ptable" id="p-disks"></table>
+        <h3>Réseau</h3>
+        <table class="ptable" id="p-net"></table>
+        <h3>Capteurs</h3>
+        <dl class="facts small" id="p-sensors"></dl>
+      </div>
+      <div id="detail" hidden>
+        <div class="detail-head">
+          <span class="dot big" id="d-dot"></span>
+          <div>
+            <h2 id="d-name"></h2>
+            <div class="muted" id="d-path"></div>
+          </div>
+          <span class="badge" id="d-kind"></span>
+        </div>
+        <div class="actions">
+          <button id="d-connect">▶ Connecter</button>
+          <button class="ghost" id="d-edit">Éditer</button>
+          <button class="ghost danger-text" id="d-delete">Supprimer</button>
+        </div>
+        <dl class="facts">
+          <dt>Adresse</dt><dd id="d-addr"></dd>
+          <dt>Modèle</dt><dd id="d-model">—</dd>
+          <dt>Version</dt><dd id="d-version">—</dd>
+          <dt>Uptime</dt><dd id="d-uptime">—</dd>
+          <dt>Accès</dt><dd id="d-access"></dd>
+          <dt>Empreinte</dt><dd><span id="d-fp" class="mono"></span> <button class="link" id="d-forget" hidden>Oublier l'empreinte</button></dd>
+        </dl>
+        <h3>Ressources <button class="link" id="d-refresh" title="Relever maintenant">↻ rafraîchir</button></h3>
+        <div class="meter"><span>CPU</span><div class="bar"><i id="m-cpu"></i></div><b id="v-cpu">—</b></div>
+        <div class="meter"><span>RAM</span><div class="bar"><i id="m-ram"></i></div><b id="v-ram">—</b></div>
+        <div class="meter"><span>Disque</span><div class="bar"><i id="m-disk"></i></div><b id="v-disk">—</b></div>
+        <dl class="facts small">
+          <dt>Température</dt><dd id="d-temp">—</dd>
+        </dl>
+        <h3>Interfaces</h3>
+        <div id="d-ifaces" class="muted">—</div>
+        <div id="d-mstate" class="muted small"></div>
+        <h3>Notes</h3>
+        <div id="d-notes" class="notes"></div>
+      </div>
+    </aside>
+  </main>
+
+  <footer id="statusbar">
+    <span id="sb-sessions">0 session</span>
+    <span id="sb-hosts">0 hôte</span>
+    <span id="sb-tunnel">tunnel : désactivé</span>
+    <span class="spacer"></span>
+    <span id="sb-message"></span>
+    <span id="sb-poste"></span>
+    <span id="sb-sync">synchro : —</span>
+  </footer>
+
+  <!-- Écrans plein cadre -->
+  <div id="lock-screen" class="screen" hidden>
+    <form class="card" id="unlock-form">
+      <div class="logo big">▤</div>
+      <h1>Coffre verrouillé</h1>
+      <p class="muted" id="lock-db"></p>
+      <input type="password" id="unlock-password" placeholder="Mot de passe maître" autocomplete="current-password">
+      <div class="error" id="unlock-error"></div>
+      <button type="submit">Déverrouiller</button>
+    </form>
+  </div>
+
+  <div id="setup-screen" class="screen" hidden>
+    <form class="card wide" id="setup-form">
+      <div class="logo big">▤</div>
+      <h1>Premier lancement</h1>
+      <p class="muted">Rackline garde tout dans MariaDB, chiffré avec votre mot de passe maître.</p>
+      <div class="grid2">
+        <label>Hôte MariaDB<input name="host" value="127.0.0.1"></label>
+        <label>Port<input name="port" type="number" value="3306"></label>
+        <label>Utilisateur<input name="user" value="rackline"></label>
+        <label>Base<input name="name" value="rackline"></label>
+        <label class="span2">Mot de passe MariaDB<input name="db_password" type="password"></label>
+        <label>Mot de passe maître<input name="master" type="password"></label>
+        <label>Confirmation<input name="confirm" type="password"></label>
+      </div>
+      <div class="error" id="setup-error"></div>
+      <button type="submit">Créer le coffre</button>
+    </form>
+  </div>
+
+  <!-- Fenêtre modale générique -->
+  <div id="modal" class="screen dim" hidden>
+    <div class="card wide" id="modal-card">
+      <h2 id="modal-title"></h2>
+      <div id="modal-body"></div>
+      <div class="error" id="modal-error"></div>
+      <div class="modal-actions">
+        <button class="ghost" id="modal-cancel">Annuler</button>
+        <button id="modal-ok">Enregistrer</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="vendor/xterm/xterm.js"></script>
+  <script src="vendor/xterm/addon-fit.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
