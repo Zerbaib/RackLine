@@ -134,4 +134,11 @@ Chaque ligne suit le format `X) partie - description;` :
 +) batch - relance des seuls échecs, enregistrement des sorties dans un fichier .log;
 +) tui - cases à cocher dans l'arbre (Espace, * pour une catégorie), touche x, onglet de résultats;
 +) gui - cases à cocher dans l'arbre, cadre « machines cochées », formulaire et onglet de résultats;
++) sauvegarde - fichier .rlbak chiffré avec son propre mot de passe (Argon2id + XChaCha20-Poly1305), indépendant de la base;
++) sauvegarde - contenu au choix : hôtes et catégories, identifiants, clés SSH, empreintes, profils WireGuard;
++) sauvegarde - aperçu avant restauration (date, origine, contenu, changements), mode fusionner ou remplacer tout;
++) sauvegarde - secrets rechiffrés avec la clé du coffre de destination, liens rattachés par nom;
++) tui - touche B : export et restauration de sauvegarde;
++) gui - bouton « ⇪ Sauvegarde » : export et restauration côte à côte;
+~) tui - les formulaires s'élargissent selon leur contenu;
 ```
