@@ -87,4 +87,14 @@ Chaque ligne suit le format `X) partie - description;` :
 +) ci - couverture mesurée avec cargo-llvm-cov, échec sous 95 % des lignes;
 +) readme - captures de la TUI;
 +) readme - présentation, architecture et configuration;
++) tunnel - WireGuard en espace utilisateur (boringtun + pile TCP smoltcp), sans root ni interface réseau;
++) tunnel - MariaDB, sessions SSH et métriques relayées par un port local quand l'adresse est dans AllowedIPs;
++) tunnel - adresses hors AllowedIPs toujours en connexion directe;
++) tunnel - endpoint du pair mis à jour à chaque paquet authentifié (itinérance);
++) tunnel - sessions SSH ouvertes conservées au verrouillage;
++) tunnel - clé privée importée ou générée (« générer »), clé publique affichée dans les réglages;
++) tunnel - configuration vérifiée à l'enregistrement (clés, adresses, AllowedIPs, endpoint);
++) tui - état du tunnel dans la barre du haut (poignée de main, en attente, direct);
++) gui - pastille du tunnel avec l'âge de la dernière poignée de main;
+~) espace de travail - le tunnel activé est monté au déverrouillage au lieu d'être refusé;
 ```
