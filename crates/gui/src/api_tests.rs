@@ -252,8 +252,13 @@ async fn metriques_du_poste() {
     let dir = testing::temp_dir("gui-poste");
     let locked = GuiState::new(dir.join("config.toml"));
     assert!(matches!(locked.poste().await, Err(Error::Locked)));
+    // Rien n'est relevé au démarrage (COM/OLE sous Windows).
+    assert!(locked.monitor.lock().await.is_none());
     let Some(s) = state().await else { return };
+    assert!(s.monitor.lock().await.is_none());
     let p = s.poste().await.unwrap();
+    assert!(s.monitor.lock().await.is_some());
+    s.poste().await.unwrap();
     assert!(p.threads >= 1 && p.mem_total > 0);
     assert!(!p.hostname.is_empty());
 }

@@ -27,7 +27,10 @@ use tokio::sync::Mutex;
 pub struct GuiState {
     pub config_path: PathBuf,
     inner: Mutex<Inner>,
-    monitor: Mutex<Monitor>,
+    /// Créé au premier relevé, hors du thread principal : sous Windows,
+    /// sysinfo initialise COM (WMI) en mode MTA, ce qui fait échouer
+    /// l'OleInitialize de la fenêtre si c'est fait avant, sur ce thread.
+    monitor: Mutex<Option<Monitor>>,
     /// Sessions SSH ouvertes, indépendantes du coffre : elles restent
     /// ouvertes quand il se verrouille.
     sessions: std::sync::Mutex<HashMap<u32, ShellWriter>>,
@@ -216,7 +219,7 @@ impl GuiState {
                 ws: None,
                 last_activity: Instant::now(),
             }),
-            monitor: Mutex::new(Monitor::new()),
+            monitor: Mutex::new(None),
             sessions: Default::default(),
             next_session: AtomicU32::new(1),
             sftp: Default::default(),
@@ -334,7 +337,14 @@ impl GuiState {
         if self.inner.lock().await.ws.is_none() {
             return Err(Error::Locked);
         }
-        Ok(self.monitor.lock().await.refresh())
+        let mut slot = self.monitor.lock().await;
+        let monitor = match slot.take() {
+            Some(m) => m,
+            None => tokio::task::spawn_blocking(Monitor::new)
+                .await
+                .expect("relevé de ce poste"),
+        };
+        Ok(slot.insert(monitor).refresh())
     }
 
     /// Ouvre un shell SSH sur l'hôte ; la sortie part vers `sink`.
