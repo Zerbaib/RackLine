@@ -96,7 +96,7 @@ async fn collecte_par_ssh() {
     let (m, key) = collect(&target, &[], HostKind::Proxmox).await.unwrap();
     assert_eq!(key, srv.host_key);
     assert_eq!(m.model.as_deref(), Some("Proxmox VE 8.3.2"));
-    let (m, _) = collect(&target, &[key.clone()], HostKind::RouterOs)
+    let (m, _) = collect(&target, std::slice::from_ref(&key), HostKind::RouterOs)
         .await
         .unwrap();
     assert_eq!(m.model.as_deref(), Some("RB5009UG+S+"));
