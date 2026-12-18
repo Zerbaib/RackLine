@@ -193,6 +193,44 @@ async fn import_hosts(
 }
 
 #[tauri::command]
+async fn backup_info(s: State<'_, GuiState>) -> R<api::BackupInfo> {
+    s.backup_info().await.map_err(e)
+}
+
+#[tauri::command]
+async fn backup_export(
+    s: State<'_, GuiState>,
+    path: String,
+    contents: rackline_core::backup::Contents,
+    password: String,
+) -> R<String> {
+    let password = zeroize::Zeroizing::new(password);
+    s.backup_export(&path, contents, &password).await.map_err(e)
+}
+
+#[tauri::command]
+async fn backup_inspect(
+    s: State<'_, GuiState>,
+    path: String,
+    password: String,
+    mode: rackline_core::backup::Mode,
+) -> R<api::BackupPreview> {
+    let password = zeroize::Zeroizing::new(password);
+    s.backup_inspect(&path, &password, mode).await.map_err(e)
+}
+
+#[tauri::command]
+async fn backup_restore(
+    s: State<'_, GuiState>,
+    path: String,
+    password: String,
+    mode: rackline_core::backup::Mode,
+) -> R<String> {
+    let password = zeroize::Zeroizing::new(password);
+    s.backup_restore(&path, &password, mode).await.map_err(e)
+}
+
+#[tauri::command]
 async fn setup(s: State<'_, GuiState>, form: SetupForm) -> R<()> {
     s.setup(form).await.map_err(e)
 }
@@ -316,6 +354,10 @@ fn main() {
     tauri::Builder::default()
         .manage(GuiState::new(path))
         .invoke_handler(tauri::generate_handler![
+            backup_info,
+            backup_export,
+            backup_inspect,
+            backup_restore,
             status,
             poste,
             ssh_open,

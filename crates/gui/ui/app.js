@@ -696,6 +696,7 @@ async function uploadFiles(tab, files) {
 // ---------- modales ----------
 
 function modal(title, html, onOk, okLabel = "Enregistrer") {
+  $("modal-card").classList.remove("xwide");
   $("modal-title").textContent = title;
   $("modal-body").innerHTML = html;
   $("modal-error").textContent = "";
@@ -767,6 +768,123 @@ function categoryForm(existing) {
     $("cat-down").onclick = async (e) => { e.preventDefault(); await call("shift_category", { id: existing.id, delta: 1 }); await reload(); };
     $("cat-del").onclick = (e) => { e.preventDefault(); confirmBox(`Supprimer ${existing.name} et ses sous-catégories ? Les hôtes restent, sans catégorie.`, async () => { await call("delete_category", { id: existing.id }); state.selected = null; await reload(); }); };
   }
+}
+
+// ---------- sauvegarde chiffrée ----------
+
+/** Export et restauration d'une sauvegarde .rlbak, côte à côte. */
+async function backupModal() {
+  const info = await call("backup_info");
+  const c = info.counts;
+  const box = (name, label) => `<label><input type="checkbox" name="${name}" checked> ${label}</label>`;
+  modal("Sauvegarde", `
+    <div class="backup">
+      <section>
+        <h3>⇪ Exporter une sauvegarde</h3>
+        <label>Fichier<input id="bk-out" value="${esc(info.default_path)}"></label>
+        <div class="muted">Contenu</div>
+        <div class="checks">
+          ${box("hosts", `Hôtes et catégories (${c.hosts} / ${c.categories})`)}
+          ${box("credentials", `Identifiants (${c.credentials})`)}
+          ${box("ssh_keys", `Clés SSH (${c.ssh_keys})`)}
+          ${box("known_hosts", `Empreintes connues (${c.known_hosts})`)}
+          ${box("wg_profiles", `Profils WireGuard (${c.wg_profiles})`)}
+        </div>
+        <div class="grid2">
+          <label>Mot de passe de la sauvegarde<input type="password" id="bk-pw1" autocomplete="new-password"></label>
+          <label>Confirmer<input type="password" id="bk-pw2" autocomplete="new-password"></label>
+        </div>
+        <div class="info">🔒 Tout le fichier est chiffré avec ce mot de passe (Argon2id + XChaCha20-Poly1305). Il ne dépend ni de la base ni du mot de passe maître : il se restaure sur n'importe quelle installation.</div>
+        <div class="bad-line" id="bk-out-msg"></div>
+        <div class="row-end"><button id="bk-export">Exporter</button></div>
+      </section>
+      <section>
+        <h3>⇩ Restaurer une sauvegarde</h3>
+        <label>Fichier<input id="bk-in" placeholder="~/Téléchargements/rackline-sauvegarde-….rlbak"></label>
+        <label>Mot de passe de la sauvegarde<input type="password" id="bk-pw"></label>
+        <div id="bk-head"></div>
+        <div class="muted">Mode</div>
+        <div class="seg"><button id="bk-merge" class="on">Fusionner : ajouter ce qui manque</button><button id="bk-replace">Remplacer tout</button></div>
+        <div class="info" id="bk-preview">Choisissez le fichier et son mot de passe pour voir son contenu.</div>
+        <div class="row-end"><button id="bk-restore" disabled>Restaurer</button></div>
+      </section>
+    </div>`, null);
+  $("modal-card").classList.add("xwide");
+  $("modal-cancel").textContent = "Fermer";
+  const q = (id) => $(id);
+  let mode = "Merge";
+  let ready = false;
+
+  q("bk-export").onclick = async () => {
+    const out = q("bk-out-msg");
+    out.className = "bad-line";
+    out.textContent = "";
+    if (q("bk-pw1").value !== q("bk-pw2").value) { out.textContent = "Les deux mots de passe diffèrent."; return; }
+    const checked = (n) => $("modal-body").querySelector(`input[name=${n}]`).checked;
+    const contents = { hosts: checked("hosts"), credentials: checked("credentials"), ssh_keys: checked("ssh_keys"),
+      known_hosts: checked("known_hosts"), wg_profiles: checked("wg_profiles") };
+    q("bk-export").disabled = true;
+    try {
+      const summary = await call("backup_export", { path: q("bk-out").value, contents, password: q("bk-pw1").value });
+      out.className = "ok-line";
+      out.textContent = `✓ Sauvegarde enregistrée (${summary}).`;
+      message(`Sauvegarde enregistrée : ${q("bk-out").value}`);
+    } catch (e) {
+      out.textContent = String(e);
+    } finally {
+      q("bk-export").disabled = false;
+    }
+  };
+
+  const inspect = async () => {
+    ready = false;
+    q("bk-restore").disabled = true;
+    if (!q("bk-in").value.trim() || !q("bk-pw").value) return;
+    q("bk-head").innerHTML = `<span class="muted">Lecture…</span>`;
+    try {
+      const p = await call("backup_inspect", { path: q("bk-in").value, password: q("bk-pw").value, mode });
+      q("bk-head").innerHTML = `<div class="ok-line">✓ Sauvegarde du ${esc(p.created)}, faite sur ${esc(p.origin)}</div><div class="info">${esc(p.contents)}</div>`;
+      q("bk-preview").innerHTML = esc(p.preview).replace(/(\+ [^·]+)/g, '<span class="add">$1</span>');
+      ready = true;
+      q("bk-restore").disabled = false;
+    } catch (e) {
+      q("bk-head").innerHTML = `<div class="bad-line">${esc(e)}</div>`;
+      q("bk-preview").textContent = "Choisissez le fichier et son mot de passe pour voir son contenu.";
+    }
+  };
+  q("bk-in").onchange = inspect;
+  q("bk-pw").onchange = inspect;
+  q("bk-pw").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); inspect(); } };
+  const setMode = (m) => {
+    mode = m;
+    q("bk-merge").classList.toggle("on", m === "Merge");
+    q("bk-replace").classList.toggle("on", m === "Replace");
+    inspect();
+  };
+  q("bk-merge").onclick = () => setMode("Merge");
+  q("bk-replace").onclick = () => setMode("Replace");
+
+  q("bk-restore").onclick = async () => {
+    if (!ready) return;
+    const run = async () => {
+      const summary = await call("backup_restore", { path: q("bk-in").value, password: q("bk-pw").value, mode });
+      await reload();
+      message(`Restauration terminée : ${summary}.`);
+    };
+    if (mode === "Replace") {
+      confirmBox("Remplacer tout ? Pour chaque sorte d'éléments présente dans la sauvegarde (hôtes et catégories, identifiants, clés…), l'existant est d'abord effacé.", run);
+    } else {
+      q("bk-restore").disabled = true;
+      try {
+        await run();
+        $("modal").hidden = true;
+        $("modal-cancel").textContent = "Annuler";
+      } catch (e) {
+        $("modal-error").textContent = String(e);
+        q("bk-restore").disabled = false;
+      }
+    }
+  };
 }
 
 function confirmBox(text, onYes) {
@@ -892,6 +1010,7 @@ $("btn-add-cat").onclick = () => categoryForm(null);
 $("btn-import").onclick = () => importForm();
 $("btn-vault").onclick = vaultModal;
 $("btn-settings").onclick = settingsModal;
+$("btn-backup").onclick = backupModal;
 $("btn-new-tab").onclick = () => { const h = findHost(state.selected?.id); if (h) openTab(h); else message("Choisissez d'abord un hôte."); };
 $("btn-split").onclick = () => { state.split = !state.split; if (state.active) activate(state.active); else renderTabs(); };
 $("btn-batch").onclick = () => batchForm();

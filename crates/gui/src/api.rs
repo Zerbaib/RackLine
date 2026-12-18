@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use rackline_core::backup;
 use rackline_core::config::Config;
 use rackline_core::metrics::RemoteMetrics;
 use rackline_core::model::{Host, HostKind, Id, NewHost};
@@ -170,6 +171,22 @@ pub struct KeyView {
     pub name: String,
     pub key_type: String,
     pub public_key: String,
+}
+
+/// Compteurs pour le formulaire d'export.
+#[derive(Debug, Serialize)]
+pub struct BackupInfo {
+    pub counts: backup::Counts,
+    pub default_path: String,
+}
+
+/// Contenu et aperçu d'une sauvegarde avant restauration.
+#[derive(Debug, Serialize)]
+pub struct BackupPreview {
+    pub created: String,
+    pub origin: String,
+    pub contents: String,
+    pub preview: String,
 }
 
 /// Réglages modifiables depuis la GUI.
@@ -793,6 +810,73 @@ impl GuiState {
             .await
     }
 
+    // ---------- sauvegarde chiffrée ----------
+
+    /// Compteurs actuels et chemin proposé pour l'export.
+    pub async fn backup_info(&self) -> Result<BackupInfo> {
+        let counts = self.with_ws(async |ws| ws.backup_counts().await).await?;
+        let dir = self
+            .download_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Ok(BackupInfo {
+            counts,
+            default_path: dir.join(backup::default_file_name()).display().to_string(),
+        })
+    }
+
+    /// Écrit une sauvegarde chiffrée ; rend un résumé de son contenu.
+    pub async fn backup_export(
+        &self,
+        path: &str,
+        contents: backup::Contents,
+        password: &str,
+    ) -> Result<String> {
+        let path = rackline_core::import::expand_home(path.trim());
+        if path.as_os_str().is_empty() {
+            return Err(Error::Invalid("fichier de sauvegarde à choisir".into()));
+        }
+        let b = self
+            .with_ws(async |ws| ws.export_backup(contents).await)
+            .await?;
+        b.write(&path, password)?;
+        Ok(b.counts().summary())
+    }
+
+    /// Ouvre une sauvegarde et calcule l'aperçu, sans rien écrire.
+    pub async fn backup_inspect(
+        &self,
+        path: &str,
+        password: &str,
+        mode: backup::Mode,
+    ) -> Result<BackupPreview> {
+        let b = read_backup(path, password)?;
+        let preview = self
+            .with_ws(async |ws| ws.restore_preview(&b, mode).await)
+            .await?;
+        Ok(BackupPreview {
+            created: b.created_at(),
+            origin: b.origin().to_owned(),
+            contents: b.counts().summary(),
+            preview: preview.summary(),
+        })
+    }
+
+    /// Restaure ; rend le bilan.
+    pub async fn backup_restore(
+        &self,
+        path: &str,
+        password: &str,
+        mode: backup::Mode,
+    ) -> Result<String> {
+        let b = read_backup(path, password)?;
+        let done = self
+            .with_ws(async |ws| ws.restore_backup(&b, mode).await)
+            .await?;
+        Ok(done.summary())
+    }
+
     pub async fn delete_credential(&self, id: Id) -> Result<()> {
         self.with_ws(async |ws| ws.db.delete_credential(id).await)
             .await
@@ -890,3 +974,11 @@ fn expand_home(p: &str) -> PathBuf {
 #[cfg(test)]
 #[path = "api_tests.rs"]
 mod tests;
+
+fn read_backup(path: &str, password: &str) -> Result<backup::Backup> {
+    let path = rackline_core::import::expand_home(path.trim());
+    if path.as_os_str().is_empty() {
+        return Err(Error::Invalid("fichier de sauvegarde à choisir".into()));
+    }
+    backup::Backup::read(&path, password)
+}
