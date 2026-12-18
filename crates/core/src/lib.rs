@@ -14,6 +14,7 @@ pub mod ssh;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tree;
+pub mod tunnel;
 pub mod vault;
 pub mod workspace;
 

@@ -323,6 +323,78 @@ pub async fn ssh_server() -> TestSsh {
     }
 }
 
+/// Adresse du pair WireGuard de test dans le tunnel.
+pub const WG_PEER_IP: std::net::Ipv4Addr = std::net::Ipv4Addr::new(10, 66, 0, 1);
+
+/// Pair WireGuard de test, en mémoire : un vrai tunnel (boringtun + smoltcp)
+/// qui écoute sur 127.0.0.1 et relaie les ports demandés.
+pub struct WgPeer {
+    pub tunnel: crate::tunnel::Tunnel,
+    /// Configuration du côté client (activée, clé privée à part).
+    pub client: crate::config::TunnelConfig,
+    /// Clé privée du client, en base64.
+    pub client_private_key: zeroize::Zeroizing<String>,
+}
+
+/// Monte un pair WireGuard local (10.66.0.1) prêt à accepter le client
+/// 10.66.0.2.
+pub async fn wg_peer() -> WgPeer {
+    use crate::config::TunnelConfig;
+    use crate::tunnel::{Settings, Tunnel, generate_keypair};
+    let (peer_priv, peer_pub) = generate_keypair().expect("clés");
+    let (client_priv, client_pub) = generate_keypair().expect("clés");
+    let peer_conf = TunnelConfig {
+        enabled: true,
+        address: format!("{WG_PEER_IP}/24"),
+        peer_public_key: client_pub,
+        // Inconnu : appris au premier paquet du client (itinérance).
+        endpoint: "127.0.0.1:9".into(),
+        allowed_ips: "10.66.0.2/32".into(),
+        keepalive: 0,
+        private_key: None,
+    };
+    let settings = Settings::from_config(&peer_conf, &peer_priv)
+        .await
+        .expect("réglages du pair");
+    let tunnel = Tunnel::start(settings).await.expect("pair WireGuard");
+    let client = TunnelConfig {
+        enabled: true,
+        address: "10.66.0.2/32".into(),
+        peer_public_key: peer_pub,
+        endpoint: format!("127.0.0.1:{}", tunnel.local_port),
+        allowed_ips: "10.66.0.0/24".into(),
+        keepalive: 0,
+        private_key: None,
+    };
+    WgPeer {
+        tunnel,
+        client,
+        client_private_key: client_priv,
+    }
+}
+
+/// Serveur TCP d'écho sur 127.0.0.1 (ferme quand le client ferme).
+pub async fn echo_server() -> std::net::SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("écho");
+    let addr = l.local_addr().expect("adresse");
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 || s.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
