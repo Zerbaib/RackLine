@@ -80,8 +80,8 @@ Pour publier une version (sur `main`, après fusion de `dev`) :
 
 ```sh
 # 1. même numéro dans Cargo.toml ([workspace.package]) et crates/gui/tauri.conf.json
-# 2. une section "## v1.1.0" (ou "## v1.1") dans le CHANGELOG : elle devient la note de version
-git tag v1.1.0 && git push origin v1.1.0
+# 2. une section "## v1.2.0" (ou "## v1.2") dans le CHANGELOG : elle devient la note de version
+git tag v1.2.0 && git push origin v1.2.0
 ```
 
 Le workflow `Release` vérifie que le tag correspond aux numéros de version, compile sous Linux et Windows, puis crée la release avec tous les fichiers. Il tourne aussi à la main (onglet Actions) ou sur une PR qui le modifie : il produit alors les fichiers en artefacts sans rien publier.

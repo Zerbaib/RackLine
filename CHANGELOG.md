@@ -8,7 +8,7 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
-## v1.0.1 (en cours)
+## v1.1.0 (18/12/2026)
 
 ```diff
 ~) ci - Release : une release déjà créée à la main pour le tag est complétée au lieu de faire échouer la publication;
@@ -16,7 +16,9 @@ Chaque ligne suit le format `X) partie - description;` :
 +) ci - Release vérifie que le .deb et le .rpm contiennent rackline, rl et rackline-gui;
 ~) ci - note de version : section « ## vX.Y.Z » du CHANGELOG si elle existe, sinon « ## vX.Y »;
 ~) ssh - chiffrements AES (CTR, GCM, CBC), HMAC-SHA1, échanges Diffie-Hellman et ECDH acceptés : plus d'erreur « No common Cipher » avec les équipements sans chacha20-poly1305;
-~) version - 1.0.1;
+~) batch - sortie nettoyée : barres de progression (\r), couleurs et séquences de terminal ne débordent plus sur l'écran de la TUI;
+~) tui - icônes larges (cadenas, clé, éclair) remplacées par des symboles simples, affichés pareil dans tous les terminaux;
+~) version - 1.1.0;
 ```
 
 ## v1.0 (18/12/2026)
