@@ -94,6 +94,44 @@ async fn forget_host_keys(s: State<'_, GuiState>, host_id: Id) -> R<()> {
 }
 
 #[tauri::command]
+fn batch_needs_confirmation(s: State<'_, GuiState>, command: String) -> bool {
+    s.batch_needs_confirmation(&command)
+}
+
+#[tauri::command]
+async fn batch_start(
+    s: State<'_, GuiState>,
+    host_ids: Vec<Id>,
+    command: String,
+    parallel: usize,
+    timeout: u64,
+) -> R<u32> {
+    s.batch_start(&host_ids, &command, parallel, timeout)
+        .await
+        .map_err(e)
+}
+
+#[tauri::command]
+fn batch_state(s: State<'_, GuiState>, id: u32, selected: Option<Id>) -> R<api::BatchView> {
+    s.batch_state(id, selected).map_err(e)
+}
+
+#[tauri::command]
+async fn batch_rerun(s: State<'_, GuiState>, id: u32) -> R<u32> {
+    s.batch_rerun(id).await.map_err(e)
+}
+
+#[tauri::command]
+fn batch_save(s: State<'_, GuiState>, id: u32) -> R<String> {
+    s.batch_save(id).map_err(e)
+}
+
+#[tauri::command]
+fn batch_close(s: State<'_, GuiState>, id: u32) {
+    s.batch_close(id)
+}
+
+#[tauri::command]
 async fn sftp_open(s: State<'_, GuiState>, host_id: Id) -> R<api::SftpOpened> {
     s.sftp_open(host_id).await.map_err(e)
 }
@@ -286,6 +324,12 @@ fn main() {
             ssh_close,
             forget_host_keys,
             host_metrics,
+            batch_needs_confirmation,
+            batch_start,
+            batch_state,
+            batch_rerun,
+            batch_save,
+            batch_close,
             sftp_open,
             sftp_list,
             sftp_download,

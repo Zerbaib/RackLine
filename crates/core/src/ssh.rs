@@ -246,6 +246,49 @@ pub async fn exec(target: &Target, known: &[HostKey], command: &str) -> Result<(
     Ok((String::from_utf8_lossy(&out).into_owned(), presented))
 }
 
+/// Exécute une commande en passant sa sortie (standard et erreur) au fil de
+/// l'eau à `output`. Rend le code de sortie (absent si l'hôte n'en donne
+/// pas) et la clé présentée. Le délai `timeout` couvre la connexion et
+/// l'exécution.
+pub async fn run(
+    target: &Target,
+    known: &[HostKey],
+    command: &str,
+    timeout: Duration,
+    mut output: impl FnMut(String) + Send,
+) -> Result<(Option<u32>, HostKey)> {
+    let work = async {
+        let (session, presented) = connect(target, known).await?;
+        let mut channel = session.channel_open_session().await.map_err(ssh_err)?;
+        channel.exec(true, command).await.map_err(ssh_err)?;
+        let mut code = None;
+        // Le code de sortie arrive souvent après la fin des données : on lit
+        // jusqu'à la fermeture du canal.
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                    output(String::from_utf8_lossy(&data).into_owned());
+                }
+                ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        let _ = session
+            .disconnect(Disconnect::ByApplication, "", "fr")
+            .await;
+        Ok((code, presented))
+    };
+    tokio::time::timeout(timeout, work).await.map_err(|_| {
+        Error::Ssh(format!(
+            "délai dépassé ({} s) pour {}:{}",
+            timeout.as_secs(),
+            target.address,
+            target.port
+        ))
+    })?
+}
+
 /// Se connecte, vérifie la clé de l'hôte, s'authentifie et ouvre un shell
 /// avec un pseudo-terminal `cols`×`rows`. Rend aussi la clé présentée,
 /// pour l'enregistrer au premier contact.
