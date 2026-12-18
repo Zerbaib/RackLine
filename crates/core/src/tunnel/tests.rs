@@ -253,3 +253,24 @@ fn etat() {
     s.handshake = Some(Duration::from_secs(600));
     assert!(!s.up());
 }
+
+#[tokio::test]
+async fn nouveau_client_apres_redemarrage() {
+    // Un premier client garde une connexion ouverte (comme un processus
+    // coupé net), puis un second client avec les mêmes clés se connecte :
+    // ses connexions ne doivent pas entrer en collision avec les anciennes.
+    let peer = wg_peer().await;
+    peer.tunnel.listen(7, echo_server().await);
+    let remote = SocketAddr::from((WG_PEER_IP, 7));
+    let ancien = client(&peer).await;
+    let port = ancien.forward(remote).await.unwrap();
+    let mut s1 = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    s1.write_all(b"a").await.unwrap();
+    assert_eq!(read_exact(&mut s1, 1).await, b"a");
+
+    let nouveau = client(&peer).await;
+    let port = nouveau.forward(remote).await.unwrap();
+    let mut s2 = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    s2.write_all(b"b").await.unwrap();
+    assert_eq!(read_exact(&mut s2, 1).await, b"b");
+}
