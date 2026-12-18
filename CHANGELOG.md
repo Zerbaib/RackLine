@@ -104,4 +104,7 @@ Chaque ligne suit le format `X) partie - description;` :
 +) gui - onglet SFTP (bouton ⇅ SFTP) avec double-clic, actions par ligne et glisser-déposer;
 +) sftp - connexion gardée au verrouillage, opérations refusées tant que le coffre est fermé;
 +) tests - serveur SSH de test relayant le sous-système sftp vers le sftp-server d'OpenSSH;
++) tui - vue divisée (Alt+S) : deux onglets de session côte à côte, terminaux à mi-largeur;
++) tui - Alt+O pour passer d'un cadre à l'autre, cadre actif marqué;
+~) gui - vue divisée : cadre actif souligné, clic pour lui donner le focus, onglets SFTP pris en compte;
 ```
