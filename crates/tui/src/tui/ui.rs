@@ -710,7 +710,11 @@ fn draw_vault(f: &mut Frame, app: &App, selected: usize) {
 }
 
 fn draw_form(f: &mut Frame, form: &super::app::Form) {
-    let h = form.fields.len() as u16 + 6;
+    let note_lines = form
+        .note
+        .as_ref()
+        .map_or(0, |n| n.lines().count() as u16 + 1);
+    let h = form.fields.len() as u16 + 6 + note_lines;
     let area = centered(f.area(), 64, h);
     f.render_widget(Clear, area);
     let mut lines = Vec::new();
@@ -747,6 +751,15 @@ fn draw_form(f: &mut Frame, form: &super::app::Form) {
                 },
             ),
         ]));
+    }
+    if let Some(note) = &form.note {
+        lines.push(Line::raw(""));
+        for l in note.lines() {
+            lines.push(Line::from(Span::styled(
+                l.to_owned(),
+                Style::default().fg(OK),
+            )));
+        }
     }
     lines.push(Line::raw(""));
     if let Some(e) = &form.error {

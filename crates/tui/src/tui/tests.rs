@@ -536,7 +536,11 @@ async fn settings_tunnel_and_lock() {
     // Le tunnel sera monté au prochain déverrouillage.
     assert!(draw(&app).contains("prochain déverrouillage"));
     press(&mut app, &[k(KeyCode::Char('S'))]).await;
-    assert!(draw(&app).contains("clé publique WireGuard"));
+    let screen = draw(&app);
+    assert!(
+        screen.contains("Clé publique") && screen.contains(&pk),
+        "{screen}"
+    );
     press(&mut app, &[k(KeyCode::Esc)]).await;
 }
 
