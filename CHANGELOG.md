@@ -15,6 +15,7 @@ Chaque ligne suit le format `X) partie - description;` :
 ~) paquets - le .deb et le .rpm installent aussi rackline et rl dans /usr/bin (seule la GUI était installée);
 +) ci - Release vérifie que le .deb et le .rpm contiennent rackline, rl et rackline-gui;
 ~) ci - note de version : section « ## vX.Y.Z » du CHANGELOG si elle existe, sinon « ## vX.Y »;
+~) ssh - chiffrements AES (CTR, GCM, CBC), HMAC-SHA1, échanges Diffie-Hellman et ECDH acceptés : plus d'erreur « No common Cipher » avec les équipements sans chacha20-poly1305;
 ~) version - 1.0.1;
 ```
 
