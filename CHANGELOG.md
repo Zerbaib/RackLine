@@ -114,4 +114,9 @@ Chaque ligne suit le format `X) partie - description;` :
 +) tui - Alt+O pour passer d'un cadre à l'autre, cadre actif marqué;
 ~) gui - vue divisée : cadre actif souligné, clic pour lui donner le focus, onglets SFTP pris en compte;
 ~) ci - place disque libérée sur le runner et infos de débogage réduites (la couverture saturait le disque);
++) scripts - install-deps.sh : dépendances de compilation sous Linux (Debian/Ubuntu, Fedora/Alma/RHEL, Arch, openSUSE, Alpine) et Rust via rustup;
++) scripts - install-deps.ps1 : dépendances de compilation sous Windows (Build Tools C++, WebView2, rustup) via winget;
++) scripts - options --yes, --tests, --sans-rust, --dry-run (Linux) et -Tests, -SansRust, -DryRun (Windows);
+~) ci - le job Linux installe ses dépendances avec install-deps.sh et le vérifie avec shellcheck;
+~) ci - le job Windows exécute install-deps.ps1 à blanc sous PowerShell 5.1 et 7;
 ```
