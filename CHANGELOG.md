@@ -128,4 +128,7 @@ Chaque ligne suit le format `X) partie - description;` :
 +) status - colonnes état, système, CPU, RAM, disque, charge, uptime et débits réseau, détail de la machine choisie;
 +) status - tri par CPU, RAM, disque ou nom, regroupement par catégorie, filtre, ouverture dans la TUI (Entrée);
 +) metriques - charge, swap, nombre de cœurs et débits réseau des interfaces physiques (Linux), nombre de cœurs (RouterOS);
++) ci - workflow Release : à chaque tag vX.Y.Z, binaires Linux et Windows publiés avec leurs empreintes SHA256;
++) ci - vérification que le tag correspond aux versions de Cargo.toml et tauri.conf.json, note de version tirée du CHANGELOG;
+~) gui - paquets activés : deb, rpm, AppImage et installeur Windows (NSIS);
 ```
