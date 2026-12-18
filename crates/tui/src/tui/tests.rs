@@ -1975,3 +1975,87 @@ fn reponses_aux_requetes_du_terminal() {
     let r = term::process(&mut p, b"\x1b[9999B\x1b[9999C\x1b[6n");
     assert_eq!(r, b"\x1b[24;80R".to_vec());
 }
+
+/// Mode hors ligne : bandeau, alerte, modifications bloquées, journal,
+/// cache expiré, retour de la base.
+#[tokio::test]
+async fn mode_hors_ligne() {
+    use rackline_core::cache::{CACHE_TTL, Link, now};
+    let Some(mut app) = app().await else { return };
+    let mut t = terminal();
+    // Base en ligne : pas de bandeau, journal vide.
+    app.link_tick().await;
+    t.draw(|f| ui::draw(f, &app)).unwrap();
+    assert!(screen(&t).contains("● MariaDB"));
+    press(&mut app, &[k(KeyCode::Char('J'))]).await;
+    t.draw(|f| ui::draw(f, &app)).unwrap();
+    assert!(screen(&t).contains("Aucune panne"));
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+
+    // La base tombe.
+    app.ws.db.close().await;
+    app.reload().await.unwrap();
+    app.link_tick().await;
+    assert!(app.toast.is_some());
+    t.draw(|f| ui::draw(f, &app)).unwrap();
+    let s = screen(&t);
+    assert!(s.contains("MariaDB injoignable · cache encore"), "{s}");
+    assert!(s.contains("travail sur le cache"));
+    assert!(s.contains("Base MariaDB injoignable"));
+    for key in ['a', 'e', 'c', 'r', 'd', '[', 'I'] {
+        app.status.clear();
+        press(&mut app, &[k(KeyCode::Char(key))]).await;
+        assert!(app.status.contains("hors ligne"), "{key}");
+        assert!(matches!(app.mode, Mode::Normal));
+    }
+    press(&mut app, &[k(KeyCode::Char('v')), k(KeyCode::Char('n'))]).await;
+    assert!(matches!(app.mode, Mode::Vault { .. }));
+    press(&mut app, &[k(KeyCode::Esc), k(KeyCode::Char('J'))]).await;
+    t.draw(|f| ui::draw(f, &app)).unwrap();
+    assert!(screen(&t).contains("Journal de la base"));
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+    // Nouvel essai : toujours en panne, sans nouvelle alerte.
+    app.toast = None;
+    press(&mut app, &[k(KeyCode::Char('R'))]).await;
+    assert!(app.status.contains("essai"));
+    for _ in 0..100 {
+        app.link_tick().await;
+        if app.toast.is_none() && !app.ws.link_state().is_online() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    assert!(app.toast.is_none());
+
+    // Cache expiré : liste vidée, bandeau rouge.
+    let n = now();
+    app.ws.set_link(Link::offline(n, n - CACHE_TTL + 1, "x"));
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    app.ws.take_alerts();
+    app.link_tick().await;
+    t.draw(|f| ui::draw(f, &app)).unwrap();
+    let s = screen(&t);
+    assert!(s.contains("cache expiré"), "{s}");
+    assert!(s.contains("indisponibles"));
+    assert!(s.contains("Cache expiré"));
+}
+
+/// Retour de la base : alerte verte et liste rechargée.
+#[tokio::test]
+async fn retour_de_la_base() {
+    use rackline_core::cache::{Link, now};
+    let Some(mut app) = app().await else { return };
+    app.ws.set_link(Link::offline(now(), now(), "x"));
+    app.ws.take_alerts();
+    app.retry_link();
+    for _ in 0..200 {
+        app.link_tick().await;
+        if app.ws.link_state().is_online() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(app.ws.link_state().is_online());
+    let mut t = terminal();
+    t.draw(|f| ui::draw(f, &app)).unwrap();
+    assert!(screen(&t).contains("Base MariaDB de retour"));
+}

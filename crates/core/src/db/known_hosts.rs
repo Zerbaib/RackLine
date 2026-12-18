@@ -34,6 +34,23 @@ impl Db {
             .collect())
     }
 
+    /// Toutes les empreintes connues (cache hors ligne).
+    pub async fn all_known_hosts(&self) -> Result<Vec<KnownHost>> {
+        let rows: Vec<(Id, String, String)> = sqlx::query_as(
+            "SELECT host_id, key_type, fingerprint FROM known_hosts ORDER BY host_id, key_type",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(host_id, key_type, fingerprint)| KnownHost {
+                host_id,
+                key_type,
+                fingerprint,
+            })
+            .collect())
+    }
+
     /// Compare une clé présentée par le serveur aux empreintes connues.
     pub async fn check_host_key(
         &self,
