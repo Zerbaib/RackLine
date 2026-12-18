@@ -172,6 +172,24 @@ impl Workspace {
         Ok((shell, None))
     }
 
+    /// Ouvre une session SFTP sur l'hôte, avec la même vérification
+    /// d'empreinte qu'un shell.
+    pub async fn open_sftp(
+        &self,
+        host: &crate::model::Host,
+    ) -> Result<(crate::sftp::Sftp, Option<crate::ssh::HostKey>)> {
+        let target = self.ssh_target(host).await?;
+        let known = self.known_keys(host.id).await?;
+        let (sftp, key) = crate::sftp::open(&target, &known).await?;
+        if known.is_empty() {
+            self.db
+                .trust_host_key(host.id, &key.key_type, &key.fingerprint)
+                .await?;
+            return Ok((sftp, Some(key)));
+        }
+        Ok((sftp, None))
+    }
+
     /// Prépare la lecture des métriques d'un hôte : les secrets sont
     /// déchiffrés maintenant, la connexion se fait dans la tâche rendue
     /// (qui ne garde pas l'espace de travail : on peut la lancer en fond).
@@ -361,6 +379,18 @@ mod tests {
         ws.metrics_job(&host).await.unwrap().await.unwrap();
         assert_eq!(ws.db.known_hosts(host.id).await.unwrap().len(), 1);
         assert_eq!(ws.tunnel_status(), None);
+
+        // SFTP : empreinte connue, puis premier contact enregistré.
+        if testing::sftp_server_bin().is_some() {
+            let (sftp, k) = ws.open_sftp(&host).await.unwrap();
+            assert_eq!(k, None);
+            sftp.close().await;
+            ws.db.forget_host_keys(host.id).await.unwrap();
+            let (sftp, k) = ws.open_sftp(&host).await.unwrap();
+            assert!(k.is_some());
+            assert!(sftp.list(&sftp.home).await.unwrap().is_empty());
+            sftp.close().await;
+        }
     }
 
     #[tokio::test]
