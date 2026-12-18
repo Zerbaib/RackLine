@@ -8,6 +8,12 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.1 (en cours)
+
+```diff
+~) ci - Release : une release déjà créée à la main pour le tag est complétée au lieu de faire échouer la publication;
+```
+
 ## v1.0 (18/12/2026)
 
 ```diff
