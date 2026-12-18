@@ -476,10 +476,14 @@ fn now() -> smoltcp::time::Instant {
 }
 
 fn tcp_socket() -> tcp::Socket<'static> {
-    tcp::Socket::new(
+    let mut s = tcp::Socket::new(
         tcp::SocketBuffer::new(vec![0; TCP_BUF]),
         tcp::SocketBuffer::new(vec![0; TCP_BUF]),
-    )
+    );
+    // Détecte les connexions mortes (client coupé net, pair injoignable).
+    s.set_keep_alive(Some(smoltcp::time::Duration::from_secs(30)));
+    s.set_timeout(Some(smoltcp::time::Duration::from_secs(120)));
+    s
 }
 
 impl Driver {
@@ -493,7 +497,11 @@ impl Driver {
     ) -> Self {
         let mut device = VirtualDevice::default();
         let mut config = IfaceConfig::new(HardwareAddress::Ip);
-        config.random_seed = u64::from(u32::from(address)) ^ 0x5241_434b_4c49_4e45;
+        // Graine et premier port aléatoires : après un redémarrage, les
+        // nouvelles connexions ne retombent pas sur celles d'avant, que le
+        // pair peut encore garder ouvertes.
+        let seed = u64::from_le_bytes(crate::vault::random_bytes::<8>().unwrap_or_default());
+        config.random_seed = seed;
         let mut iface = Interface::new(config, &mut device, now());
         let ip: Ipv4Address = address;
         iface.update_ip_addrs(|a| {
@@ -511,7 +519,7 @@ impl Driver {
             conns: HashMap::new(),
             listeners: Vec::new(),
             next_id: 1,
-            next_port: 49152,
+            next_port: 49152 + (seed % 16000) as u16,
             cmd,
             status,
             buf: vec![0u8; UDP_BUF],
