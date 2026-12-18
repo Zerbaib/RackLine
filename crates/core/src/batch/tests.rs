@@ -66,18 +66,24 @@ fn etats_bilan_et_rapport() {
         None,
     );
     assert!(!b.pump());
-    tx.send(Event::Started(1)).unwrap();
+    tx.send(Event::Started(1, Instant::now())).unwrap();
     tx.send(Event::Output(1, "ligne 1\nligne 2\n\n".into()))
         .unwrap();
-    tx.send(Event::Finished(1, Ok(Some(0)))).unwrap();
-    tx.send(Event::Started(2)).unwrap();
-    tx.send(Event::Finished(2, Ok(Some(1)))).unwrap();
-    tx.send(Event::Finished(3, Err("injoignable".into())))
+    tx.send(Event::Finished(1, Ok(Some(0)), Instant::now()))
         .unwrap();
-    tx.send(Event::Started(4)).unwrap();
+    tx.send(Event::Started(2, Instant::now())).unwrap();
+    tx.send(Event::Finished(2, Ok(Some(1)), Instant::now()))
+        .unwrap();
+    tx.send(Event::Finished(
+        3,
+        Err("injoignable".into()),
+        Instant::now(),
+    ))
+    .unwrap();
+    tx.send(Event::Started(4, Instant::now())).unwrap();
     tx.send(Event::Output(4, "en cours".into())).unwrap();
     // Hôte inconnu : ignoré.
-    tx.send(Event::Started(99)).unwrap();
+    tx.send(Event::Started(99, Instant::now())).unwrap();
     assert!(b.pump());
     assert_eq!(b.hosts[0].last_line(), "ligne 2");
     assert!(b.hosts[0].duration.is_some());
@@ -106,7 +112,8 @@ fn etats_bilan_et_rapport() {
     ] {
         assert!(r.contains(txt), "{txt} absent :\n{r}");
     }
-    tx.send(Event::Finished(4, Ok(None))).unwrap();
+    tx.send(Event::Finished(4, Ok(None), Instant::now()))
+        .unwrap();
     b.pump();
     assert!(b.finished());
     assert!(b.report().contains("terminé sans code"));

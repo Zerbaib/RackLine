@@ -159,9 +159,11 @@ impl HostRun {
 /// Événement envoyé par une exécution.
 #[derive(Debug)]
 pub enum Event {
-    Started(Id),
+    /// L'instant est pris côté tâche : la durée ne dépend pas du rythme
+    /// auquel l'interface relève les événements.
+    Started(Id, Instant),
     Output(Id, String),
-    Finished(Id, Result<Option<u32>, String>),
+    Finished(Id, Result<Option<u32>, String>, Instant),
 }
 
 /// Bilan d'une commande groupée.
@@ -228,15 +230,15 @@ impl Batch {
 
     fn apply(&mut self, ev: Event) {
         let id = match &ev {
-            Event::Started(id) | Event::Output(id, _) | Event::Finished(id, _) => *id,
+            Event::Started(id, _) | Event::Output(id, _) | Event::Finished(id, _, _) => *id,
         };
         let Some(h) = self.hosts.iter_mut().find(|h| h.id == id) else {
             return;
         };
         match ev {
-            Event::Started(_) => {
+            Event::Started(_, at) => {
                 h.state = RunState::Running;
-                h.started = Some(Instant::now());
+                h.started = Some(at);
             }
             Event::Output(_, text) => {
                 h.output.push_str(&text);
@@ -248,8 +250,8 @@ impl Batch {
                     h.output.drain(..cut);
                 }
             }
-            Event::Finished(_, res) => {
-                h.duration = h.started.map(|s| s.elapsed());
+            Event::Finished(_, res, at) => {
+                h.duration = h.started.map(|s| at.saturating_duration_since(s));
                 h.state = match res {
                     Ok(code) => RunState::Done(code),
                     Err(e) => RunState::Failed(e),
