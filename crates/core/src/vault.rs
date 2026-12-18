@@ -271,11 +271,11 @@ impl Vault {
     /// Verrouille si le délai d'inactivité est dépassé. Rend `true` si le
     /// coffre vient d'être verrouillé.
     pub fn check_idle(&mut self) -> bool {
-        if let (Some(_), Some(limit)) = (&self.key, self.lock_after) {
-            if self.last_activity.elapsed() >= limit {
-                self.lock();
-                return true;
-            }
+        if let (Some(_), Some(limit)) = (&self.key, self.lock_after)
+            && self.last_activity.elapsed() >= limit
+        {
+            self.lock();
+            return true;
         }
         false
     }
