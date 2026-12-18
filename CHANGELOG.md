@@ -8,6 +8,14 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.2.3 (18/12/2026)
+
+```diff
+~) tui - le terminal SSH répond aux requêtes de l'hôte (position du curseur, état, attributs) : RouterOS active ses couleurs;
+~) ssh - la méthode d'authentification qui a marché est essayée d'abord : moins d'échecs journalisés sur l'hôte, plus de blocage anti-bruteforce (Connection refused);
+~) gui - Windows : l'application ne se ferme plus au démarrage (conflit COM/OLE entre sysinfo et la fenêtre) ; vérifié par la CI Windows;
+```
+
 ## v1.1.0 (18/12/2026)
 
 ```diff

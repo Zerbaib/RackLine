@@ -194,3 +194,30 @@ async fn chiffrements_des_equipements_anciens() {
     assert_eq!(p.cipher[0], russh::cipher::CHACHA20_POLY1305);
     assert_eq!(p.kex[0], russh::kex::CURVE25519);
 }
+
+/// La méthode qui a marché passe en tête aux connexions suivantes : pas
+/// d'échec journalisé à chaque relevé (anti-bruteforce des hôtes).
+#[tokio::test]
+async fn methode_qui_marche_essayee_d_abord() {
+    let srv = testing::ssh_server().await;
+    let other = testing::openssh_pem(&testing::ed25519_key());
+    let t = target(srv.port, vec![Auth::Key(other), pw(SSH_PASSWORD)]);
+    let memo = format!("{}@{}:{}", t.user, t.address, t.port);
+    // Rien de connu : l'ordre de la fiche.
+    assert!(is_key(ordered_auth(&memo, &t.auth)[0]));
+    run(&t, &[], "echo ok", Duration::from_secs(10), |_| {})
+        .await
+        .unwrap();
+    // Le mot de passe a marché : il passe devant la clé refusée.
+    let order = ordered_auth(&memo, &t.auth);
+    assert!(!is_key(order[0]) && is_key(order[1]));
+    // Une clé qui marche reprend la tête.
+    let k = target(
+        srv.port,
+        vec![pw("faux"), Auth::Key(srv.client_key.clone())],
+    );
+    run(&k, &[], "echo ok", Duration::from_secs(10), |_| {})
+        .await
+        .unwrap();
+    assert!(is_key(ordered_auth(&memo, &k.auth)[0]));
+}
