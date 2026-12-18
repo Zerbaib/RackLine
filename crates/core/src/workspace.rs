@@ -152,7 +152,10 @@ impl Workspace {
         &self,
         host: &crate::model::Host,
     ) -> Result<
-        impl std::future::Future<Output = Result<crate::metrics::RemoteMetrics>> + Send + 'static,
+        impl std::future::Future<Output = Result<crate::metrics::RemoteMetrics>>
+        + Send
+        + 'static
+        + use<>,
     > {
         let target = self.ssh_target(host).await?;
         let known = self.known_keys(host.id).await?;
