@@ -7,6 +7,57 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
+/// Requêtes auxquelles un terminal doit répondre. RouterOS (et d'autres)
+/// interrogent le terminal à la connexion ; sans réponse, ils le croient
+/// « bête » et coupent les couleurs.
+const QUERIES: [(&[u8], Reply); 6] = [
+    (b"\x1b[6n", Reply::Cursor),
+    (b"\x1b[5n", Reply::Fixed(b"\x1b[0n")),
+    (b"\x1b[c", Reply::Fixed(b"\x1b[?62;22c")),
+    (b"\x1b[0c", Reply::Fixed(b"\x1b[?62;22c")),
+    (b"\x1b[>c", Reply::Fixed(b"\x1b[>0;10;1c")),
+    (b"\x1bZ", Reply::Fixed(b"\x1b[?62;22c")),
+];
+
+#[derive(Clone, Copy)]
+enum Reply {
+    /// Position du curseur, `ESC [ ligne ; colonne R`.
+    Cursor,
+    Fixed(&'static [u8]),
+}
+
+/// Passe `data` à l'émulateur et rend la réponse aux requêtes du terminal
+/// (position du curseur, état, attributs), calculée au moment de chaque
+/// requête.
+pub fn process(parser: &mut vt100::Parser, data: &[u8]) -> Vec<u8> {
+    let mut reply = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < data.len() {
+        let found = (data[i] == 0x1b)
+            .then(|| QUERIES.iter().find(|(q, _)| data[i..].starts_with(q)))
+            .flatten();
+        match found {
+            Some((q, r)) => {
+                parser.process(&data[start..i + q.len()]);
+                match r {
+                    Reply::Cursor => {
+                        let (row, col) = parser.screen().cursor_position();
+                        reply
+                            .extend_from_slice(format!("\x1b[{};{}R", row + 1, col + 1).as_bytes());
+                    }
+                    Reply::Fixed(b) => reply.extend_from_slice(b),
+                }
+                i += q.len();
+                start = i;
+            }
+            None => i += 1,
+        }
+    }
+    parser.process(&data[start..]);
+    reply
+}
+
 /// Session SSH affichée dans un onglet.
 pub struct Term {
     pub shell: Option<Shell>,
@@ -36,7 +87,12 @@ impl Term {
         let events = shell.drain();
         for e in &events {
             match e {
-                ShellEvent::Data(d) => self.parser.process(d),
+                ShellEvent::Data(d) => {
+                    let reply = process(&mut self.parser, d);
+                    if !reply.is_empty() {
+                        shell.write(&reply);
+                    }
+                }
                 ShellEvent::Closed(code) => {
                     self.ended = Some(match code {
                         Some(c) => format!("session terminée (code {c})"),

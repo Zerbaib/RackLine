@@ -1949,3 +1949,29 @@ async fn sauvegarde_export_et_restauration() {
     assert!(draw(&app).contains("Exporter une sauvegarde"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// RouterOS interroge le terminal à la connexion : sans réponse, il coupe
+/// les couleurs. Les réponses tiennent compte de ce qui précède la requête.
+#[test]
+fn reponses_aux_requetes_du_terminal() {
+    let mut p = vt100::Parser::new(24, 80, 0);
+    let r = term::process(
+        &mut p,
+        b"abc\x1b[6n\x1b[5n\x1b[c\x1b[0c\x1b[>c\x1bZ\x1b[31mrouge",
+    );
+    assert_eq!(
+        r,
+        b"\x1b[1;4R\x1b[0n\x1b[?62;22c\x1b[?62;22c\x1b[>0;10;1c\x1b[?62;22c".to_vec()
+    );
+    // Le texte et les couleurs sont bien passés à l'émulateur.
+    assert!(p.screen().contents().starts_with("abcrouge"));
+    assert_eq!(
+        p.screen().cell(0, 3).unwrap().fgcolor(),
+        vt100::Color::Idx(1)
+    );
+    // Rien à répondre.
+    assert!(term::process(&mut p, b"\r\nligne\x1b[0m").is_empty());
+    // Position après un saut de ligne et une sonde de taille (RouterOS).
+    let r = term::process(&mut p, b"\x1b[9999B\x1b[9999C\x1b[6n");
+    assert_eq!(r, b"\x1b[24;80R".to_vec());
+}
