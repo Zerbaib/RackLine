@@ -373,6 +373,16 @@ fn form_key(form: &mut Form, k: KeyEvent) -> FormAction {
         KeyCode::Char(c) if field.choices.is_none() => field.value.push(c),
         _ => {}
     }
+    // Import : le chemin proposé suit la source, s'il n'a pas été modifié.
+    if form.kind == FormKind::Import && form.focus == 0 {
+        use rackline_core::import::Source;
+        let defaults = [Source::SshConfig, Source::MRemoteNg].map(Source::default_path);
+        if defaults.contains(&form.fields[1].value)
+            && let Ok(src) = Source::parse(&form.fields[0].value)
+        {
+            form.fields[1].value = src.default_path();
+        }
+    }
     FormAction::Stay
 }
 
@@ -427,6 +437,7 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
         KeyCode::Char('L') => app.locked = true,
         KeyCode::Char('v') => app.mode = Mode::Vault { selected: 0 },
         KeyCode::Char('S') => app.mode = Mode::Form(app.settings_form()),
+        KeyCode::Char('I') => app.mode = Mode::Form(app.import_form()),
         KeyCode::Char('[') | KeyCode::Char(']') => {
             if let Some(Item::Category { id, .. }) = app.selected_item().cloned() {
                 let delta = if k.code == KeyCode::Char('[') { -1 } else { 1 };

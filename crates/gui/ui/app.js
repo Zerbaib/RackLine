@@ -632,6 +632,30 @@ function confirmBox(text, onYes) {
   modal("Confirmer", `<p>${esc(text)}</p>`, onYes, "Confirmer");
 }
 
+const IMPORT_PATHS = { "~/.ssh/config": "~/.ssh/config", mRemoteNG: "~/confCons.xml" };
+
+/** Import d'hôtes depuis ~/.ssh/config ou un export mRemoteNG. */
+function importForm() {
+  const cats = categoryPaths().map((c) => ({ id: c.id, label: c.path }));
+  const target = state.selected?.type === "cat" ? state.selected.id : "";
+  modal("Importer des hôtes", `
+    <form class="grid2">
+      <label>Source<select name="source">${Object.keys(IMPORT_PATHS).map((k) => `<option>${k}</option>`).join("")}</select></label>
+      <label>Catégorie cible<select name="cat">${options(cats, target)}</select></label>
+      <label class="span2">Fichier<input name="path" value="~/.ssh/config"></label>
+      <p class="span2 muted">Les mots de passe ne sont pas importés. Les dossiers mRemoteNG deviennent des sous-catégories, les hôtes déjà présents sont ignorés. Pour mRemoteNG : Fichier › Exporter, sans chiffrement complet.</p>
+    </form>`, async (f) => {
+    const r = await call("import_hosts", { source: f.get("source"), path: f.get("path"), categoryId: num(f.get("cat")) });
+    await reload();
+    let text = `${r.created.length} hôte(s) importé(s), ${r.skipped.length} ignoré(s), ${r.categories} catégorie(s) créée(s), ${r.keys} clé(s) SSH associée(s).`;
+    if (r.without_credential.length) text += ` Identifiant à associer : ${r.without_credential.join(", ")}.`;
+    message(text);
+  }, "Importer");
+  const sel = $("modal-body").querySelector("select[name=source]");
+  const path = $("modal-body").querySelector("input[name=path]");
+  sel.onchange = () => { if (Object.values(IMPORT_PATHS).includes(path.value)) path.value = IMPORT_PATHS[sel.value]; };
+}
+
 async function vaultModal() {
   const v = await call("vault");
   modal("Coffre", `
@@ -724,6 +748,7 @@ async function lockNow() {
 $("btn-lock").onclick = lockNow;
 $("btn-add-host").onclick = () => hostForm(null);
 $("btn-add-cat").onclick = () => categoryForm(null);
+$("btn-import").onclick = () => importForm();
 $("btn-vault").onclick = vaultModal;
 $("btn-settings").onclick = settingsModal;
 $("btn-new-tab").onclick = () => { const h = findHost(state.selected?.id); if (h) openTab(h); else message("Choisissez d'abord un hôte."); };
