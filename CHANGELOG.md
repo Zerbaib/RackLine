@@ -60,6 +60,16 @@ Chaque ligne suit le format `X) partie - description;` :
 +) tui - « Ce poste » en tête de l'arbre (touche h), résumé dans les barres du haut et du bas;
 +) gui - carte « Ce poste », résumé dans la barre du haut et panneau détaillé, rafraîchis toutes les 2 s;
 +) ci - job Windows : build complet, tests du core et de la TUI;
++) ssh - client SSH intégré (russh) : mot de passe ou clé privée, pseudo-terminal xterm-256color;
++) ssh - empreinte enregistrée à la première connexion, connexion bloquée si elle change;
++) ssh - sessions indépendantes du coffre : elles restent ouvertes quand il se verrouille;
++) tui - sessions SSH dans les onglets avec émulateur vt100 (couleurs, curseur, taille);
++) tui - Alt+X ferme la session, w ferme l'onglet d'une session terminée;
++) gui - sessions SSH dans les terminaux xterm.js, reconnexion avec Entrée;
++) gui - bouton « Oublier l'empreinte » dans la fiche de l'hôte;
++) gui - Ctrl+K et Ctrl+L laissés au shell dans un terminal (Ctrl+Maj+K / Ctrl+Maj+L);
++) tests - serveur SSH de test en mémoire (mot de passe, clé, écho, taille);
+~) socle - Rust 1.89 minimum (russh);
 -) cli - sous-commandes retirées : seules la TUI et la GUI sont gardées;
 -) agent - agent de déverrouillage retiré avec la CLI;
 ~) base - délai de connexion à MariaDB limité à 10 s;
