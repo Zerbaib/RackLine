@@ -13,10 +13,10 @@ use rackline_core::poste::{self, Snapshot};
 use super::app::{App, HostMetrics, Item, Mode};
 
 pub const ACCENT: Color = Color::Rgb(94, 200, 230);
-const MUTED: Color = Color::Rgb(120, 130, 145);
-const PANEL: Color = Color::Rgb(70, 80, 95);
-const OK: Color = Color::Rgb(110, 210, 120);
-const WARN: Color = Color::Rgb(235, 185, 80);
+pub const MUTED: Color = Color::Rgb(120, 130, 145);
+pub const PANEL: Color = Color::Rgb(70, 80, 95);
+pub const OK: Color = Color::Rgb(110, 210, 120);
+pub const WARN: Color = Color::Rgb(235, 185, 80);
 
 fn block(title: &str) -> Block<'_> {
     Block::default()
