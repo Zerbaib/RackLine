@@ -212,31 +212,16 @@ async fn navigation_collapse_tabs_help() {
     assert!(app.selected_host().is_some());
     press(&mut app, &[k(KeyCode::Up), k(KeyCode::Down)]).await;
 
-    // Onglets
+    // Hôte sans identifiant : pas de session, message d'erreur.
     press(&mut app, &[k(KeyCode::Enter), k(KeyCode::Char('t'))]).await;
-    assert_eq!(app.tabs.len(), 3);
-    assert!(draw(&app).contains("2 vps-alma"));
-    press(
-        &mut app,
-        &[KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT)],
-    )
-    .await;
-    assert_eq!(app.active_tab, 0);
+    assert_eq!(app.tabs.len(), 1);
+    assert!(app.status.contains("aucun identifiant"), "{}", app.status);
     press(
         &mut app,
         &[KeyEvent::new(KeyCode::Char('9'), KeyModifiers::ALT)],
     )
     .await;
     assert_eq!(app.active_tab, 0);
-    press(
-        &mut app,
-        &[
-            KeyEvent::new(KeyCode::Char('3'), KeyModifiers::ALT),
-            k(KeyCode::Char('w')),
-        ],
-    )
-    .await;
-    assert_eq!(app.tabs.len(), 2);
 
     // Aide
     press(&mut app, &[k(KeyCode::Char('?'))]).await;
@@ -698,4 +683,218 @@ fn spark_bars() {
     assert_eq!(ui::spark([3.0], 0.0), "▁");
     assert_eq!(ui::short_label("/opt/claude-code", 8), "/opt/cl…");
     assert_eq!(ui::short_label("/srv", 8), "/srv");
+}
+
+/// Hôte joignable sur le serveur SSH de test, avec identifiant.
+async fn ssh_host(app: &mut App, srv: &testing::TestSsh) -> rackline_core::model::Host {
+    let key = app.ws.key().clone();
+    let cred = app
+        .ws
+        .db
+        .create_credential(&key, "test", testing::SSH_USER, testing::SSH_PASSWORD)
+        .await
+        .unwrap();
+    let h = app
+        .ws
+        .db
+        .create_host(&rackline_core::model::NewHost {
+            name: "srv-test".into(),
+            address: "127.0.0.1".into(),
+            port: srv.port,
+            credential_id: Some(cred),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    app.reload().await.unwrap();
+    app.selected = app
+        .items
+        .iter()
+        .position(|i| matches!(i, Item::Host { host, .. } if host.id == h.id))
+        .unwrap();
+    h
+}
+
+/// Attend que l'écran de la session active contienne `needle`.
+async fn screen_shows(app: &mut App, needle: &str) {
+    for _ in 0..250 {
+        app.pump_sessions();
+        if app
+            .active_term()
+            .is_some_and(|t| t.parser.screen().contents().contains(needle))
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("« {needle} » absent de l'écran");
+}
+
+#[tokio::test]
+async fn ssh_session_in_tab() {
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    ssh_host(&mut app, &srv).await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert_eq!(app.tabs.len(), 2);
+    assert!(
+        app.status.contains("empreinte enregistrée"),
+        "{}",
+        app.status
+    );
+    screen_shows(&mut app, "bienvenue").await;
+    // Les touches partent vers le shell, y compris q et les flèches.
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('q')),
+            ctrl('c'),
+            k(KeyCode::Up),
+            KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT),
+        ],
+    )
+    .await;
+    assert!(!app.quit);
+    screen_shows(&mut app, "q").await;
+    let s = draw(&app);
+    assert!(s.contains("srv-test — Alt+1 arbre"), "{s}");
+    assert!(s.contains("bienvenue sur test"));
+    app.resize_terms(100, 30);
+    screen_shows(&mut app, "taille 100x30").await;
+    // Retour à l'arbre puis à la session.
+    press(
+        &mut app,
+        &[KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT)],
+    )
+    .await;
+    assert_eq!(app.active_tab, 0);
+    assert!(app.has_live_sessions());
+    press(
+        &mut app,
+        &[KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT)],
+    )
+    .await;
+    // exit : la session se termine, w ferme l'onglet.
+    // (le serveur de test attend « exit » d'un bloc)
+    app.active_term().unwrap().send(b"exit\r");
+    for _ in 0..250 {
+        app.pump_sessions();
+        if !app.has_live_sessions() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!app.has_live_sessions());
+    assert!(
+        app.status.contains("session terminée (code 0)"),
+        "{}",
+        app.status
+    );
+    assert!(draw(&app).contains("(w ferme)"));
+    press(&mut app, &[k(KeyCode::Char('w'))]).await;
+    assert_eq!(app.tabs.len(), 1);
+
+    // Deuxième connexion : empreinte connue ; Alt+X ferme la session.
+    press(&mut app, &[k(KeyCode::Char('t'))]).await;
+    assert!(
+        app.status.starts_with("Connecté à srv-test"),
+        "{}",
+        app.status
+    );
+    press(
+        &mut app,
+        &[KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT)],
+    )
+    .await;
+    assert_eq!(app.tabs.len(), 1);
+    assert_eq!(app.status, "Session fermée.");
+}
+
+#[tokio::test]
+async fn ssh_empreinte_changee() {
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    let h = ssh_host(&mut app, &srv).await;
+    app.ws
+        .db
+        .trust_host_key(h.id, "ssh-ed25519", "SHA256:ancienne")
+        .await
+        .unwrap();
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert_eq!(app.tabs.len(), 1);
+    assert!(
+        app.status.contains("empreinte SSH changée"),
+        "{}",
+        app.status
+    );
+}
+
+#[test]
+fn touches_vers_le_shell() {
+    let b = |code, m| term::key_bytes(KeyEvent::new(code, m)).unwrap();
+    let none = KeyModifiers::NONE;
+    assert_eq!(b(KeyCode::Char('a'), none), b"a");
+    assert_eq!(b(KeyCode::Char('c'), KeyModifiers::CONTROL), [3]);
+    assert_eq!(b(KeyCode::Char(' '), KeyModifiers::CONTROL), [0]);
+    assert_eq!(b(KeyCode::Char('['), KeyModifiers::CONTROL), [0x1b]);
+    assert_eq!(b(KeyCode::Char('\\'), KeyModifiers::CONTROL), [0x1c]);
+    assert_eq!(b(KeyCode::Char(']'), KeyModifiers::CONTROL), [0x1d]);
+    assert!(term::key_bytes(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::CONTROL)).is_none());
+    assert_eq!(b(KeyCode::Char('f'), KeyModifiers::ALT), b"\x1bf");
+    for (code, seq) in [
+        (KeyCode::Enter, &b"\r"[..]),
+        (KeyCode::Backspace, &[0x7f]),
+        (KeyCode::Tab, b"\t"),
+        (KeyCode::BackTab, b"\x1b[Z"),
+        (KeyCode::Esc, &[0x1b]),
+        (KeyCode::Down, b"\x1b[B"),
+        (KeyCode::Right, b"\x1b[C"),
+        (KeyCode::Left, b"\x1b[D"),
+        (KeyCode::Home, b"\x1b[H"),
+        (KeyCode::End, b"\x1b[F"),
+        (KeyCode::PageUp, b"\x1b[5~"),
+        (KeyCode::PageDown, b"\x1b[6~"),
+        (KeyCode::Delete, b"\x1b[3~"),
+        (KeyCode::Insert, b"\x1b[2~"),
+        (KeyCode::F(1), b"\x1bOP"),
+        (KeyCode::F(4), b"\x1bOS"),
+        (KeyCode::F(5), b"\x1b[15~"),
+        (KeyCode::F(12), b"\x1b[24~"),
+    ] {
+        assert_eq!(b(code, none), seq, "{code:?}");
+    }
+    assert!(term::key_bytes(KeyEvent::new(KeyCode::F(13), none)).is_none());
+}
+
+#[test]
+fn rendu_vt100() {
+    let mut p = vt100::Parser::new(3, 20, 0);
+    p.process(
+        "\x1b[1;31mrouge\x1b[0m \x1b[44;3;4mbleu\x1b[0m \x1b[7minv\x1b[0m \x1b[38;2;1;2;3mrgb 字"
+            .as_bytes(),
+    );
+    let area = ratatui::layout::Rect::new(0, 0, 20, 3);
+    let mut buf = ratatui::buffer::Buffer::empty(area);
+    term::render(p.screen(), area, &mut buf);
+    assert_eq!(buf[(0, 0)].symbol(), "r");
+    assert_eq!(buf[(0, 0)].fg, ratatui::style::Color::Indexed(1));
+    assert!(
+        buf[(0, 0)]
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD)
+    );
+    assert_eq!(buf[(6, 0)].bg, ratatui::style::Color::Indexed(4));
+    assert!(
+        buf[(11, 0)]
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    );
+    assert_eq!(buf[(15, 0)].fg, ratatui::style::Color::Rgb(1, 2, 3));
+    // Curseur visible : case inversée.
+    let (r, c) = p.screen().cursor_position();
+    assert!(
+        buf[(c, r)]
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    );
 }
