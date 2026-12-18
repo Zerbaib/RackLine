@@ -222,6 +222,8 @@ pub struct App {
     pub term_size: (u16, u16),
     /// Dossier local des téléchargements SFTP.
     pub local_dir: std::path::PathBuf,
+    /// Vue divisée : deux onglets de session côte à côte.
+    pub split: bool,
     /// Métriques des hôtes, relevées en fond.
     pub metrics: HashMap<Id, HostMetrics>,
     metrics_tx: mpsc::UnboundedSender<MetricsResult>,
@@ -262,6 +264,7 @@ impl App {
             poste_at: Instant::now(),
             rx_history: VecDeque::new(),
             local_dir: super::files::default_local_dir(),
+            split: false,
         };
         app.refresh_poste();
         app.reload().await?;
@@ -327,6 +330,7 @@ impl App {
             .and_then(|t| t.files.as_mut())
     }
 
+    #[cfg(test)]
     pub fn active_files(&self) -> Option<&super::files::Browser> {
         self.tabs
             .get(self.active_tab)
@@ -415,12 +419,31 @@ impl App {
 
     /// Adapte toutes les sessions à la taille de la zone de terminal.
     pub fn resize_terms(&mut self, cols: u16, rows: u16) {
+        // Vue divisée : deux cadres côte à côte dans la même zone.
+        let cols = if self.split {
+            ((cols + 2) / 2).saturating_sub(2)
+        } else {
+            cols
+        };
         self.term_size = (cols.max(1), rows.max(1));
         for t in &mut self.tabs {
             if let Some(term) = &mut t.term {
                 term.resize(cols, rows);
             }
         }
+    }
+
+    /// Onglet affiché à côté de l'onglet actif en vue divisée : l'onglet
+    /// de session suivant (en boucle, sans l'accueil).
+    pub fn partner_tab(&self) -> Option<usize> {
+        if !self.split || self.active_tab == 0 || self.tabs.len() < 3 {
+            return None;
+        }
+        Some(if self.active_tab + 1 < self.tabs.len() {
+            self.active_tab + 1
+        } else {
+            1
+        })
     }
 
     /// Session de l'onglet actif, si elle est ouverte.

@@ -342,6 +342,8 @@ function openTab(host) {
   term.open(el);
   const tab = { id, host, term, fit, el, session: null, state: "connecting" };
   state.tabs.push(tab);
+  // Vue divisée : un clic dans un cadre lui donne le focus.
+  el.addEventListener("mousedown", () => { if (state.active !== id) activate(id); });
   // Raccourcis de l'appli gardés hors du shell.
   term.attachCustomKeyEventHandler((ev) => !(ev.type === "keydown" &&
     ((ev.ctrlKey && ev.shiftKey && /^[kl]$/i.test(ev.key)) || (ev.altKey && /^[1-9]$/.test(ev.key)))));
@@ -388,6 +390,7 @@ function activate(id) {
   state.tabs.forEach((t, i) => {
     const visible = state.split ? i === idx || i === (idx + 1) % state.tabs.length : t.id === id;
     t.el.hidden = !visible;
+    t.el.classList.toggle("focused", t.id === id);
   });
   renderTabs();
   requestAnimationFrame(() => state.tabs.forEach((t) => !t.el.hidden && t.fit?.fit()));
@@ -420,7 +423,7 @@ function renderTabs() {
   const n = state.tabs.filter((t) => t.state === "open" && t.kind !== "sftp").length;
   $("sb-sessions").textContent = `${n} session${n > 1 ? "s" : ""}`;
   $("btn-split").classList.toggle("on", state.split);
-  $("sessions").classList.toggle("split", state.split && n > 1);
+  $("sessions").classList.toggle("split", state.split && state.tabs.length > 1);
 }
 
 // ---------- SFTP ----------
@@ -440,6 +443,7 @@ async function openFiles(host) {
   $("welcome").hidden = true;
   const tab = { id, host, kind: "sftp", el, sftp: null, cwd: "", entries: [], state: "connecting" };
   state.tabs.push(tab);
+  el.addEventListener("mousedown", () => { if (state.active !== id) activate(id); });
   activate(id);
   try {
     const o = await invoke("sftp_open", { hostId: host.id });
