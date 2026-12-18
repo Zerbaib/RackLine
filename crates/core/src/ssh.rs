@@ -127,7 +127,7 @@ pub fn key_accepted(known: &[HostKey], presented: &HostKey) -> bool {
     known.is_empty() || known.contains(presented)
 }
 
-struct Handler {
+pub(crate) struct Handler {
     known: Vec<HostKey>,
     seen: Arc<Mutex<Option<HostKey>>>,
 }
@@ -146,13 +146,16 @@ impl client::Handler for Handler {
     }
 }
 
-fn ssh_err(e: impl std::fmt::Display) -> Error {
+pub(crate) fn ssh_err(e: impl std::fmt::Display) -> Error {
     Error::Ssh(e.to_string())
 }
 
 /// Se connecte, vérifie la clé de l'hôte et s'authentifie. Rend la
 /// session et la clé présentée (à enregistrer au premier contact).
-async fn connect(target: &Target, known: &[HostKey]) -> Result<(client::Handle<Handler>, HostKey)> {
+pub(crate) async fn connect(
+    target: &Target,
+    known: &[HostKey],
+) -> Result<(client::Handle<Handler>, HostKey)> {
     let seen = Arc::new(Mutex::new(None));
     let handler = Handler {
         known: known.to_vec(),
