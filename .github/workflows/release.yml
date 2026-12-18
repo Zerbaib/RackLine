@@ -1,15 +1,16 @@
 name: Release
 
-# Un tag vX.Y.Z publie une release GitHub avec les binaires Linux et Windows.
-# Sur une branche feat/** ou une PR qui touche ce fichier, tout est construit
-# sans rien publier, pour vérifier le workflow.
+# Un tag vX.Y.Z publie une release GitHub avec les binaires Linux et Windows,
+# puis le dépôt APT signé sur GitHub Pages (branche gh-pages).
+# Sur une branche feat/** ou une PR qui touche ce fichier ou le script du
+# dépôt APT, tout est construit et testé sans rien publier.
 on:
   push:
     tags: ["v*"]
     branches: ["feat/**"]
-    paths: [".github/workflows/release.yml"]
+    paths: [".github/workflows/release.yml", "scripts/depot-apt.sh"]
   pull_request:
-    paths: [".github/workflows/release.yml"]
+    paths: [".github/workflows/release.yml", "scripts/depot-apt.sh"]
   workflow_dispatch:
 
 permissions:
@@ -172,3 +173,100 @@ jobs:
             gh release create "$GITHUB_REF_NAME" dist/* --title "$title" \
               --notes-file notes.md --verify-tag
           fi
+
+  apt:
+    name: Dépôt APT
+    needs: [version, linux, publish]
+    # Après la release sur un tag ; sans publication (publish sauté) ailleurs.
+    if: >-
+      !cancelled() && needs.linux.result == 'success' &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      # Versions gardées dans le dépôt (la nouvelle comprise).
+      GARDER: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: linux
+      - name: Outils
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq apt-utils
+      - name: Clé de signature
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ github.ref_type == 'tag' && secrets.APT_GPG_PRIVATE_KEY || '' }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -p -m 700 "$GNUPGHOME"
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            if [ -z "$APT_GPG_PRIVATE_KEY" ]; then
+              echo "::error::Secret APT_GPG_PRIVATE_KEY absent : voir « Dépôt APT » dans le README"
+              exit 1
+            fi
+            printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          else
+            # Essai : clé jetable, rien n'est publié.
+            gpg --batch --passphrase '' --quick-gen-key "Rackline APT (essai)" rsa3072 sign never
+          fi
+          cle=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+          echo "Clé de signature : $cle"
+          echo "CLE=$cle" >> "$GITHUB_ENV"
+      - name: Paquets (nouveau .deb et versions précédentes)
+        run: |
+          mkdir -p debs
+          cp linux/*.deb debs/
+          # Les GARDER-1 dernières releases publiées, hors version en cours.
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '
+            .[] | select((.draft or .prerelease) | not)
+                | select(.tag_name != "v" + env.VERSION)
+                | [.assets[] | select(.name | endswith(".deb")) | .browser_download_url][0] // empty
+          ' | head -n "$((GARDER - 1))" | while read -r url; do
+            echo "Version précédente : $url"
+            curl -fsSL -o "debs/$(basename "$url")" "$url"
+          done
+          ls -la debs
+      - name: Construction du dépôt
+        run: scripts/depot-apt.sh debs depot "$CLE"
+      - name: Essai avec apt (installation puis mise à jour)
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          sudo cp depot/rackline.gpg /etc/apt/keyrings/rackline.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/rackline.gpg] file://$PWD/depot stable main" \
+            | sudo tee /etc/apt/sources.list.d/rackline.list
+          sudo apt-get update
+          apt-cache policy rackline
+          # Version précédente d'abord, s'il y en a une, pour vérifier la mise à jour.
+          precedente=$(apt-cache madison rackline | awk '$3 != ENVIRON["VERSION"] { print $3; exit }')
+          if [ -n "$precedente" ]; then
+            sudo apt-get install -y -qq "rackline=$precedente"
+            echo "Installée : $(dpkg-query -W -f='${Version}' rackline)"
+          fi
+          sudo apt-get install -y -qq --only-upgrade rackline || sudo apt-get install -y -qq rackline
+          installee=$(dpkg-query -W -f='${Version}' rackline)
+          echo "Après mise à jour : $installee"
+          [ "$installee" = "$VERSION" ] || { echo "::error::apt a installé $installee au lieu de $VERSION"; exit 1; }
+          for bin in rackline rl rackline-gui; do
+            command -v "$bin" || { echo "::error::$bin absent après installation"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: depot-apt
+          path: depot
+          include-hidden-files: true
+      - name: Publication sur GitHub Pages (branche gh-pages)
+        if: github.ref_type == 'tag'
+        working-directory: depot
+        run: |
+          # Un seul commit, remplacé à chaque version : la branche ne grossit pas.
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Dépôt APT Rackline $VERSION"
+          git push --force -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
