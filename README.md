@@ -61,6 +61,28 @@ powershell -ExecutionPolicy Bypass -File scripts\install-deps.ps1
 
 Sous Windows, le script installe Visual Studio Build Tools (outils C++ et SDK Windows), le runtime WebView2 et rustup (chaîne `stable-msvc`). Ouvrez une nouvelle console ensuite pour que `cargo` soit dans le PATH.
 
+### Paquets prêts à l'emploi
+
+Chaque version publiée sur la page [Releases](https://github.com/Zerbaib/RackLine/releases) contient :
+
+| Fichier | Contenu |
+|---|---|
+| `rackline-<version>-linux-x86_64.tar.gz` | `rackline`, `rl` et `rackline-gui`, avec le README et le CHANGELOG |
+| `Rackline_<version>_amd64.deb`, `Rackline-<version>-1.x86_64.rpm`, `Rackline_<version>_amd64.AppImage` | la GUI en paquet Debian/Ubuntu, Fedora/Alma, ou autonome |
+| `rackline-<version>-windows-x86_64.zip` | `rackline.exe`, `rl.exe` et `rackline-gui.exe` |
+| `Rackline_<version>_x64-setup.exe` | l'installeur Windows de la GUI |
+| `SHA256SUMS` | les empreintes de tous les fichiers |
+
+Pour publier une version (sur `main`, après fusion de `dev`) :
+
+```sh
+# 1. même numéro dans Cargo.toml ([workspace.package]) et crates/gui/tauri.conf.json
+# 2. une section "## v0.2" dans le CHANGELOG (elle devient la note de version)
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+Le workflow `Release` vérifie que le tag correspond aux numéros de version, compile sous Linux et Windows, puis crée la release avec tous les fichiers. Il tourne aussi à la main (onglet Actions) ou sur une PR qui le modifie : il produit alors les fichiers en artefacts sans rien publier.
+
 ### Compiler et installer
 
 ```sh
