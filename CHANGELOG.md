@@ -1,0 +1,117 @@
+# Changelog
+
+Toutes les évolutions de Rackline, version par version, la plus récente en haut.
+
+Chaque ligne suit le format `X) partie - description;` :
+
+- `+)` ajout
+- `~)` modification ou correction
+- `-)` suppression
+
+## v0.1 (en cours)
+
+```diff
++) socle - workspace Cargo avec le crate partagé rackline-core;
++) modèle - catégories, hôtes, identifiants, clés SSH, profils WireGuard et empreintes connues;
++) modèle - types d'hôtes linux, routeros, ios, swos et proxmox;
++) config - fichier local config.toml (accès MariaDB, tunnel, verrouillage du coffre);
++) config - variable RACKLINE_CONFIG pour choisir un autre fichier;
++) config - tunnel WireGuard désactivé par défaut, activable dans la configuration;
++) config - fichier écrit en 0600 sous Unix;
++) coffre - clé maître dérivée du mot de passe avec Argon2id (64 Mio, 3 passes);
++) coffre - chaque secret chiffré avec XChaCha20-Poly1305, nonce aléatoire de 192 bits et AAD liée à son contexte;
++) coffre - vérification du mot de passe maître sans en stocker le hash;
++) coffre - verrouillage manuel et automatique après X minutes d'inactivité;
++) coffre - clés et secrets effacés de la mémoire après usage (zeroize);
++) config - mot de passe MariaDB et clé privée WireGuard chiffrés dans le fichier local;
++) base - connexion MariaDB avec sqlx, migrations embarquées appliquées au démarrage;
++) base - schéma initial : vault_meta, categories, hosts, credentials, ssh_keys, wg_profiles, known_hosts;
++) base - catégories : création, renommage, déplacement (boucles refusées), suppression en cascade;
++) base - hôtes : création, modification, déplacement, suppression, recherche par nom;
++) base - identifiants, clés SSH et profils WireGuard chiffrés avant l'écriture;
++) base - empreintes d'hôtes SSH avec détection d'un changement de clé;
++) arborescence - arbre des catégories et des hôtes, hôtes sans catégorie à part;
++) arborescence - chemins de catégories « Homelab/Réseau », insensibles à la casse;
++) arborescence - filtre de recherche sur le nom, l'adresse, le type et les notes, en gardant les catégories parentes;
++) arborescence - réordonner une catégorie parmi ses sœurs;
++) workspace - ouverture commune : coffre local, connexion MariaDB, coffre de la base créé au premier lancement;
++) tui - binaires `rackline` et `rl` qui lancent directement l'interface terminal;
++) tui - assistant du premier lancement : accès MariaDB et mot de passe maître;
++) tui - écran de verrouillage, verrouillage manuel (L) et après X minutes d'inactivité;
++) tui - arbre des hôtes repliable avec compteurs, fiche de l'hôte, onglets (Alt+1..9);
++) tui - recherche instantanée sur le nom, l'adresse, le type et les notes;
++) tui - formulaires hôte et catégorie : ajout, édition, déplacement, réordonnancement, suppression;
++) tui - coffre : identifiants (mot de passe chiffré) et import de clés SSH;
++) tui - réglages : tunnel WireGuard activable, profil, délai de verrouillage;
++) tui - aide des raccourcis (?);
++) gui - application Tauri 2 `rackline-gui`, mêmes données que la TUI;
++) gui - premier lancement et écran de verrouillage, verrouillage manuel (Ctrl+L) et après inactivité;
++) gui - arbre des hôtes avec glisser-déposer, fiche de l'hôte, recherche (Ctrl+K);
++) gui - onglets de terminal xterm.js et vue divisée;
++) gui - fenêtres hôte, catégorie, coffre (identifiants, import de clé par fichier ou contenu) et réglages;
+~) core - message « coffre verrouillé » sans référence à l'ancienne CLI;
++) tests - logique de la GUI testée sans fenêtre;
++) ci - installation de WebKitGTK pour compiler la GUI;
++) readme - section GUI et captures;
++) poste - métriques de la machine qui fait tourner Rackline, sous Linux et Windows (sysinfo);
++) poste - système via /etc/os-release, noyau, CPU, uptime, charge moyenne;
++) poste - CPU global et par thread, RAM, swap, disques (pseudo-systèmes de fichiers ignorés);
++) poste - débits réseau par interface, températures CPU/NVMe/GPU, ventilateurs et conso RAPL (Linux);
++) tui - « Ce poste » en tête de l'arbre (touche h), résumé dans les barres du haut et du bas;
++) gui - carte « Ce poste », résumé dans la barre du haut et panneau détaillé, rafraîchis toutes les 2 s;
++) ci - job Windows : build complet, tests du core et de la TUI;
++) ssh - client SSH intégré (russh) : mot de passe ou clé privée, pseudo-terminal xterm-256color;
++) ssh - empreinte enregistrée à la première connexion, connexion bloquée si elle change;
++) ssh - sessions indépendantes du coffre : elles restent ouvertes quand il se verrouille;
++) tui - sessions SSH dans les onglets avec émulateur vt100 (couleurs, curseur, taille);
++) tui - Alt+X ferme la session, w ferme l'onglet d'une session terminée;
++) gui - sessions SSH dans les terminaux xterm.js, reconnexion avec Entrée;
++) gui - bouton « Oublier l'empreinte » dans la fiche de l'hôte;
++) gui - Ctrl+K et Ctrl+L laissés au shell dans un terminal (Ctrl+Maj+K / Ctrl+Maj+L);
++) tests - serveur SSH de test en mémoire (mot de passe, clé, écho, taille);
+~) socle - Rust 1.89 minimum (russh);
++) metriques - relevé sans agent par SSH, en fond, renouvelé après une minute;
++) metriques - Linux générique (os-release, /proc, df, /sys) pour Debian, Ubuntu, AlmaLinux…;
++) metriques - Proxmox (pveversion) et MikroTik RouterOS (resource, health);
++) ssh - exécution de commande (exec) à côté des shells interactifs;
++) tui - fiche : modèle, système, uptime, CPU, RAM, disque, température ; touche m;
++) gui - fiche remplie par le relevé, bouton « ↻ rafraîchir », interfaces;
++) tui - gui - pastille de l'hôte verte ou rouge selon le dernier relevé;
+-) cli - sous-commandes retirées : seules la TUI et la GUI sont gardées;
+-) agent - agent de déverrouillage retiré avec la CLI;
+~) base - délai de connexion à MariaDB limité à 10 s;
++) tests - TUI testée sur terminal virtuel avec des scénarios clavier;
++) tests - outils de test partagés (bases jetables, configuration de test);
++) ci - fmt, clippy et tests à chaque push;
++) ci - job « Build et tests » avec une MariaDB de test, requis pour merger vers main;
++) ci - couverture mesurée avec cargo-llvm-cov, échec sous 95 % des lignes;
++) readme - captures de la TUI;
++) readme - présentation, architecture et configuration;
++) tunnel - WireGuard en espace utilisateur (boringtun + pile TCP smoltcp), sans root ni interface réseau;
++) tunnel - MariaDB, sessions SSH et métriques relayées par un port local quand l'adresse est dans AllowedIPs;
++) tunnel - adresses hors AllowedIPs toujours en connexion directe;
++) tunnel - endpoint du pair mis à jour à chaque paquet authentifié (itinérance);
++) tunnel - sessions SSH ouvertes conservées au verrouillage;
++) tunnel - ports et numéros de séquence TCP aléatoires, keepalive TCP pour fermer les connexions mortes;
++) tunnel - clé privée importée ou générée (« générer »), clé publique affichée dans les réglages;
++) tunnel - configuration vérifiée à l'enregistrement (clés, adresses, AllowedIPs, endpoint);
++) tui - état du tunnel dans la barre du haut (poignée de main, en attente, direct);
++) gui - pastille du tunnel avec l'âge de la dernière poignée de main;
+~) espace de travail - le tunnel activé est monté au déverrouillage au lieu d'être refusé;
++) sftp - client SFTP sur la connexion SSH vérifiée (lister, envoyer, récupérer, créer, renommer, supprimer);
++) sftp - transferts par blocs, sans charger le fichier en mémoire;
++) tui - onglet SFTP (touche f) avec navigation, envoi, récupération et confirmation des suppressions;
++) gui - onglet SFTP (bouton ⇅ SFTP) avec double-clic, actions par ligne et glisser-déposer;
++) sftp - connexion gardée au verrouillage, opérations refusées tant que le coffre est fermé;
++) tests - serveur SSH de test relayant le sous-système sftp vers le sftp-server d'OpenSSH;
++) import - hôtes depuis ~/.ssh/config (Host, HostName, Port, User, IdentityFile), jokers et Match ignorés;
++) import - hôtes SSH depuis un export mRemoteNG, dossiers repris en sous-catégories, autres protocoles ignorés;
++) import - clés IdentityFile importées au coffre une seule fois, utilisateurs reliés aux identifiants existants;
++) import - hôtes déjà présents ignorés, mots de passe jamais importés, fichier mRemoteNG chiffré refusé;
++) tui - import d'hôtes (touche I) avec choix de la source, du fichier et de la catégorie;
++) gui - import d'hôtes (bouton ⇩) avec bilan;
++) tui - vue divisée (Alt+S) : deux onglets de session côte à côte, terminaux à mi-largeur;
++) tui - Alt+O pour passer d'un cadre à l'autre, cadre actif marqué;
+~) gui - vue divisée : cadre actif souligné, clic pour lui donner le focus, onglets SFTP pris en compte;
+~) ci - place disque libérée sur le runner et infos de débogage réduites (la couverture saturait le disque);
+```

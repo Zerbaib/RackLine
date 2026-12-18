@@ -1,0 +1,1294 @@
+//! Tests de la TUI : rendu sur un terminal virtuel et scénarios clavier.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+
+use anyhow::Result;
+use rackline_core::testing;
+use rackline_core::workspace::Workspace;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+use super::app::{App, HostMetrics, Item, Mode};
+use super::*;
+
+const MASTER: &str = "maitre-de-test";
+
+/// Script d'événements ; une fois vide, le test échoue proprement.
+struct Script(VecDeque<Event>);
+
+impl Events for Script {
+    fn next(&mut self, _timeout: Duration) -> Result<Option<Event>> {
+        match self.0.pop_front() {
+            Some(e) => Ok(Some(e)),
+            None => anyhow::bail!("fin du script"),
+        }
+    }
+}
+
+fn k(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn ctrl(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
+
+fn ev(code: KeyCode) -> Event {
+    Event::Key(k(code))
+}
+
+fn text(s: &str) -> Vec<Event> {
+    s.chars().map(|c| ev(KeyCode::Char(c))).collect()
+}
+
+fn script(parts: Vec<Vec<Event>>) -> Script {
+    Script(parts.into_iter().flatten().collect())
+}
+
+fn terminal() -> Terminal<TestBackend> {
+    Terminal::new(TestBackend::new(150, 40)).unwrap()
+}
+
+/// Texte affiché sur le terminal virtuel.
+fn screen(t: &Terminal<TestBackend>) -> String {
+    let buf = t.backend().buffer();
+    let mut s = String::new();
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            s.push_str(buf[(x, y)].symbol());
+        }
+        s.push('\n');
+    }
+    s
+}
+
+async fn config() -> Option<PathBuf> {
+    testing::test_config(&testing::temp_dir("tui"), MASTER).await
+}
+
+async fn app() -> Option<App> {
+    let path = config().await?;
+    let ws = Workspace::open(&path, MASTER).await.unwrap();
+    Some(App::new(ws).await.unwrap())
+}
+
+async fn press(app: &mut App, keys: &[KeyEvent]) {
+    for key in keys {
+        handle_key(app, *key).await;
+    }
+}
+
+async fn typ(app: &mut App, s: &str) {
+    for c in s.chars() {
+        handle_key(app, k(KeyCode::Char(c))).await;
+    }
+}
+
+fn draw(app: &App) -> String {
+    let mut t = terminal();
+    t.draw(|f| ui::draw(f, app)).unwrap();
+    screen(&t)
+}
+
+/// Place le champ `idx` du formulaire ouvert sur `value`.
+async fn choose(app: &mut App, idx: usize, value: &str) {
+    let Mode::Form(f) = &mut app.mode else {
+        panic!("pas de formulaire")
+    };
+    f.focus = idx;
+    for _ in 0..20 {
+        let Mode::Form(f) = &app.mode else {
+            unreachable!()
+        };
+        if f.fields[idx].value == value {
+            return;
+        }
+        handle_key(app, k(KeyCode::Right)).await;
+    }
+    panic!("choix « {value} » absent");
+}
+
+/// Remplit une démo : 2 catégories, 2 hôtes.
+async fn seed(app: &mut App) {
+    press(app, &[k(KeyCode::Char('c'))]).await;
+    typ(app, "Homelab").await;
+    press(app, &[k(KeyCode::Enter)]).await;
+    press(app, &[k(KeyCode::Char('c'))]).await;
+    typ(app, "Réseau").await;
+    choose(app, 1, "Homelab").await;
+    press(app, &[k(KeyCode::Enter)]).await;
+    let reseau = app.tree.find_path("Homelab/Réseau").unwrap().category.id;
+    app.selected = app
+        .items
+        .iter()
+        .position(|i| matches!(i, Item::Category { id, .. } if *id == reseau))
+        .unwrap();
+    press(app, &[k(KeyCode::Char('a'))]).await;
+    typ(app, "rb5009").await;
+    press(app, &[k(KeyCode::Tab)]).await;
+    typ(app, "192.168.88.1").await;
+    // Type : linux -> routeros
+    press(
+        app,
+        &[
+            k(KeyCode::Tab),
+            k(KeyCode::Tab),
+            k(KeyCode::Right),
+            k(KeyCode::Enter),
+        ],
+    )
+    .await;
+    press(app, &[k(KeyCode::Char('a'))]).await;
+    typ(app, "vps-alma").await;
+    press(app, &[k(KeyCode::Tab)]).await;
+    typ(app, "10.0.20.11").await;
+    choose(app, 4, "/").await;
+    press(
+        app,
+        &[k(KeyCode::Left), k(KeyCode::Right), k(KeyCode::Enter)],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn seed_and_render_tree() {
+    let Some(mut app) = app().await else { return };
+    let empty = draw(&app);
+    assert_eq!(app.items, vec![Item::Poste]);
+    assert!(empty.contains("machine qui héberge Rackline"), "{empty}");
+    assert!(empty.contains("Ressources") && empty.contains("Capteurs"));
+    seed(&mut app).await;
+    assert!(matches!(app.mode, Mode::Normal));
+    let s = draw(&app);
+    assert!(s.contains("Homelab"), "{s}");
+    assert!(s.contains("rb5009"));
+    assert!(s.contains("Sans catégorie"));
+    assert!(s.contains("vps-alma"));
+    let rb = app.ws.db.host_by_name("rb5009").await.unwrap();
+    assert_eq!(rb.kind.as_str(), "routeros");
+    assert_eq!(
+        app.tree.path_of(rb.category_id.unwrap()).unwrap(),
+        "Homelab/Réseau"
+    );
+    assert_eq!(
+        app.ws
+            .db
+            .host_by_name("vps-alma")
+            .await
+            .unwrap()
+            .category_id,
+        None
+    );
+}
+
+#[tokio::test]
+async fn navigation_collapse_tabs_help() {
+    let Some(mut app) = app().await else { return };
+    seed(&mut app).await;
+    press(&mut app, &[k(KeyCode::Char('j')), k(KeyCode::Char('h'))]).await;
+    assert_eq!(app.selected_item(), Some(&Item::Poste));
+    assert!(draw(&app).contains("⌂ Ce poste"));
+    press(&mut app, &[k(KeyCode::Home), k(KeyCode::Down)]).await;
+    assert!(matches!(app.selected_item(), Some(Item::Category { .. })));
+    let s = draw(&app);
+    assert!(s.contains("hôte(s) dans cette catégorie"));
+    let before = app.items.len();
+    press(&mut app, &[k(KeyCode::Char(' '))]).await;
+    assert!(app.items.len() < before);
+    assert!(draw(&app).contains("▸"));
+    press(&mut app, &[k(KeyCode::Enter)]).await; // déplie
+    assert_eq!(app.items.len(), before);
+    press(
+        &mut app,
+        &[
+            k(KeyCode::End),
+            k(KeyCode::Char('k')),
+            k(KeyCode::Char('j')),
+        ],
+    )
+    .await;
+    assert!(app.selected_host().is_some());
+    press(&mut app, &[k(KeyCode::Up), k(KeyCode::Down)]).await;
+
+    // Hôte sans identifiant : pas de session, message d'erreur.
+    press(&mut app, &[k(KeyCode::Enter), k(KeyCode::Char('t'))]).await;
+    assert_eq!(app.tabs.len(), 1);
+    assert!(app.status.contains("aucun identifiant"), "{}", app.status);
+    press(
+        &mut app,
+        &[KeyEvent::new(KeyCode::Char('9'), KeyModifiers::ALT)],
+    )
+    .await;
+    assert_eq!(app.active_tab, 0);
+
+    // Aide
+    press(&mut app, &[k(KeyCode::Char('?'))]).await;
+    assert!(draw(&app).contains("Raccourcis"));
+    press(&mut app, &[k(KeyCode::Char('x'))]).await;
+    assert!(matches!(app.mode, Mode::Normal));
+
+    press(&mut app, &[k(KeyCode::F(5))]).await;
+    assert!(app.status.contains("Rechargé"));
+    press(&mut app, &[k(KeyCode::Char('z'))]).await;
+    press(&mut app, &[k(KeyCode::Char('L'))]).await;
+    assert!(app.locked);
+    press(&mut app, &[ctrl('c')]).await;
+    assert!(app.quit);
+}
+
+#[tokio::test]
+async fn search_filters_tree() {
+    let Some(mut app) = app().await else { return };
+    seed(&mut app).await;
+    press(&mut app, &[k(KeyCode::Char('/'))]).await;
+    typ(&mut app, "10.0.2").await;
+    assert!(draw(&app).contains("« 10.0.2 »"));
+    assert_eq!(app.selected_host().unwrap().name, "vps-alma");
+    assert!(
+        !app.items
+            .iter()
+            .any(|i| matches!(i, Item::Host { host, .. } if host.name == "rb5009"))
+    );
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Backspace),
+            k(KeyCode::Down),
+            k(KeyCode::Up),
+            k(KeyCode::Tab),
+        ],
+    )
+    .await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(app.mode, Mode::Normal));
+    assert_eq!(app.search, "10.0.");
+    press(&mut app, &[k(KeyCode::Char('/')), k(KeyCode::Esc)]).await;
+    assert!(app.search.is_empty());
+}
+
+#[tokio::test]
+async fn edit_host_and_errors() {
+    let Some(mut app) = app().await else { return };
+    seed(&mut app).await;
+    let id = app.ws.db.host_by_name("vps-alma").await.unwrap().id;
+    app.selected = app
+        .items
+        .iter()
+        .position(|i| matches!(i, Item::Host { host, .. } if host.id == id))
+        .unwrap();
+    press(&mut app, &[k(KeyCode::Char('e'))]).await;
+    assert!(draw(&app).contains("Modifier vps-alma"));
+    // Port invalide
+    press(&mut app, &[k(KeyCode::Tab), k(KeyCode::Tab), ctrl('u')]).await;
+    typ(&mut app, "abc").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(draw(&app).contains("port invalide"));
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, "2222").await;
+    press(&mut app, &[k(KeyCode::Backspace)]).await;
+    typ(&mut app, "2").await;
+    // Notes
+    press(&mut app, &[k(KeyCode::BackTab), k(KeyCode::Up)]).await;
+    for _ in 0..7 {
+        press(&mut app, &[k(KeyCode::Down)]).await;
+    }
+    typ(&mut app, "AlmaLinux 9").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    let h = app.ws.db.host(id).await.unwrap();
+    assert_eq!((h.port, h.notes.as_str()), (2222, "AlmaLinux 9"));
+    assert!(draw(&app).contains("AlmaLinux 9"));
+
+    // Nom vide refusé, Échap annule
+    press(&mut app, &[k(KeyCode::Char('a')), k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.is_some()));
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+    assert!(matches!(app.mode, Mode::Normal));
+}
+
+#[tokio::test]
+async fn categories_edit_move_shift_delete() {
+    let Some(mut app) = app().await else { return };
+    seed(&mut app).await;
+    press(&mut app, &[k(KeyCode::Char('c'))]).await;
+    typ(&mut app, "VPS").await;
+    choose(&mut app, 1, "/").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    let vps = app.tree.find_path("VPS").unwrap().category.id;
+    let select = |app: &mut App, id: i64| {
+        app.selected = app
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Category { id: x, .. } if *x == id))
+            .unwrap();
+    };
+    select(&mut app, vps);
+    press(&mut app, &[k(KeyCode::Char('['))]).await;
+    assert_eq!(app.tree.roots[0].category.name, "VPS");
+    press(&mut app, &[k(KeyCode::Char(']'))]).await;
+    assert_eq!(app.tree.roots[1].category.name, "VPS");
+
+    // Renommer et déplacer sous Homelab
+    press(&mut app, &[k(KeyCode::Char('r')), ctrl('u')]).await;
+    typ(&mut app, "Clients").await;
+    choose(&mut app, 1, "Homelab").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    press(
+        &mut app,
+        &[k(KeyCode::Tab), k(KeyCode::Right), k(KeyCode::Enter)],
+    )
+    .await;
+    assert!(
+        app.tree.find_path("Homelab/Clients").is_some(),
+        "{:?}",
+        app.status
+    );
+
+    // Suppression : refus puis acceptation
+    let id = app.tree.find_path("Homelab/Clients").unwrap().category.id;
+    select(&mut app, id);
+    press(&mut app, &[k(KeyCode::Char('d'))]).await;
+    assert!(draw(&app).contains("Confirmer"));
+    press(&mut app, &[k(KeyCode::Char('x')), k(KeyCode::Char('n'))]).await;
+    assert!(app.tree.find_path("Homelab/Clients").is_some());
+    press(&mut app, &[k(KeyCode::Delete), k(KeyCode::Char('o'))]).await;
+    assert!(app.tree.find_path("Homelab/Clients").is_none());
+
+    // Supprimer un hôte
+    app.select_first_host();
+    let name = app.selected_host().unwrap().name.clone();
+    press(&mut app, &[k(KeyCode::Char('d')), k(KeyCode::Char('y'))]).await;
+    assert!(app.ws.db.host_by_name(&name).await.is_err());
+}
+
+#[tokio::test]
+async fn vault_credentials_and_keys() {
+    let Some(mut app) = app().await else { return };
+    press(&mut app, &[k(KeyCode::Char('v'))]).await;
+    assert!(draw(&app).contains("Coffre vide"));
+    // Identifiant incomplet puis complet
+    press(&mut app, &[k(KeyCode::Char('n')), k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.is_some()));
+    typ(&mut app, "admin-lan").await;
+    press(&mut app, &[k(KeyCode::Tab)]).await;
+    typ(&mut app, "admin").await;
+    press(&mut app, &[k(KeyCode::Tab)]).await;
+    typ(&mut app, "s3cr3t").await;
+    assert!(draw(&app).contains("••••••"));
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    let c = &app.ws.db.credentials().await.unwrap()[0];
+    assert_eq!(c.secret(app.ws.key()).unwrap().as_str(), "s3cr3t");
+
+    // Import de clé : fichier absent, pas une clé, puis une vraie
+    let dir = testing::temp_dir("tui-key");
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = dir.join("id_test");
+    std::fs::write(
+        &key,
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("id_test.pub"), "ssh-ed25519 AAAAC3Nza test\n").unwrap();
+    std::fs::write(dir.join("faux"), "bonjour").unwrap();
+    press(&mut app, &[k(KeyCode::Char('v')), k(KeyCode::Char('i'))]).await;
+    typ(&mut app, "cle").await;
+    press(&mut app, &[k(KeyCode::Tab), ctrl('u')]).await;
+    typ(&mut app, "/nulle/part").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.is_some()));
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, dir.join("faux").to_str().unwrap()).await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(
+        matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("pas une clé"))
+    );
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, key.to_str().unwrap()).await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(app.status.contains("ssh-ed25519"), "{}", app.status);
+    let k1 = app.ws.db.ssh_key_by_name("cle").await.unwrap();
+    assert!(k1.private_key(app.ws.key()).unwrap().contains("abc"));
+
+    // Vue coffre, navigation et suppression
+    press(&mut app, &[k(KeyCode::Char('v'))]).await;
+    let s = draw(&app);
+    assert!(s.contains("admin-lan") && s.contains("clé ssh-ed25519"));
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('j')),
+            k(KeyCode::Down),
+            k(KeyCode::Char('k')),
+            k(KeyCode::Up),
+            k(KeyCode::Char('x')),
+        ],
+    )
+    .await;
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('j')),
+            k(KeyCode::Char('d')),
+            k(KeyCode::Char('o')),
+        ],
+    )
+    .await;
+    assert!(matches!(app.mode, Mode::Vault { .. }));
+    assert!(app.ws.db.ssh_keys().await.unwrap().is_empty());
+    press(&mut app, &[k(KeyCode::Char('d')), k(KeyCode::Char('o'))]).await;
+    assert!(app.ws.db.credentials().await.unwrap().is_empty());
+    press(&mut app, &[k(KeyCode::Char('d'))]).await;
+    assert!(matches!(app.mode, Mode::Vault { .. }));
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+    assert!(matches!(app.mode, Mode::Normal));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn host_with_credential_and_key_shows_them() {
+    let Some(mut app) = app().await else { return };
+    let key = app.ws.key().clone();
+    app.ws
+        .db
+        .create_credential(&key, "admin-pve", "root", "x")
+        .await
+        .unwrap();
+    app.ws
+        .db
+        .create_ssh_key(&key, "hugo", "ssh-ed25519", "ssh-ed25519 AAA", "PRIV")
+        .await
+        .unwrap();
+    app.reload().await.unwrap();
+    press(&mut app, &[k(KeyCode::Char('a'))]).await;
+    typ(&mut app, "pve1").await;
+    press(&mut app, &[k(KeyCode::Tab)]).await;
+    typ(&mut app, "10.0.10.5").await;
+    choose(&mut app, 5, "admin-pve").await;
+    choose(&mut app, 6, "hugo").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    let s = draw(&app);
+    assert!(s.contains("admin-pve (root)"), "{s}");
+    assert!(s.contains("hugo"));
+    // L'édition reprend l'identifiant et la clé
+    press(&mut app, &[k(KeyCode::Char('e'))]).await;
+    assert!(
+        matches!(&app.mode, Mode::Form(f) if f.fields[5].value == "admin-pve" && f.fields[6].value == "hugo")
+    );
+}
+
+#[tokio::test]
+async fn settings_tunnel_and_lock() {
+    let Some(mut app) = app().await else { return };
+    press(&mut app, &[k(KeyCode::Char('S'))]).await;
+    assert!(draw(&app).contains("Réglages"));
+    // Activer sans clé privée : refusé
+    press(&mut app, &[k(KeyCode::Right), k(KeyCode::Enter)]).await;
+    assert!(
+        matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("clé privée"))
+    );
+    // Keepalive invalide
+    for _ in 0..5 {
+        press(&mut app, &[k(KeyCode::Tab)]).await;
+    }
+    typ(&mut app, "x").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(
+        matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("keepalive"))
+    );
+    press(&mut app, &[k(KeyCode::Backspace), k(KeyCode::Tab)]).await;
+    typ(&mut app, "pas-une-cle").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(
+        matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("clé WireGuard"))
+    );
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, "générer").await;
+    press(&mut app, &[k(KeyCode::Tab), ctrl('u')]).await;
+    typ(&mut app, "z").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(
+        matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("verrouillage"))
+    );
+    press(&mut app, &[k(KeyCode::Backspace)]).await;
+    typ(&mut app, "5").await;
+    // Clé générée, mais adresse, clé du pair et endpoint manquent.
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("invalide")));
+    let (_, pair) = rackline_core::tunnel::generate_keypair().unwrap();
+    // Remonte au champ « Adresse » (7 → 1).
+    for _ in 0..6 {
+        press(&mut app, &[k(KeyCode::BackTab)]).await;
+    }
+    typ(&mut app, "10.66.0.2/32").await;
+    press(&mut app, &[k(KeyCode::Tab)]).await;
+    typ(&mut app, &pair).await;
+    press(&mut app, &[k(KeyCode::Tab)]).await;
+    typ(&mut app, "vpn.example.net:51820").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(app.mode, Mode::Normal), "{:?}", app.mode);
+    let c = Config::load(&app.ws.config_path).unwrap();
+    assert!(c.tunnel.enabled);
+    assert_eq!(c.tunnel.endpoint, "vpn.example.net:51820");
+    assert_eq!(c.vault.lock_after_minutes, 5);
+    let pk = app.ws.wg_public_key().unwrap();
+    assert!(app.status.contains(&pk), "{}", app.status);
+    // Le tunnel sera monté au prochain déverrouillage.
+    assert!(draw(&app).contains("prochain déverrouillage"));
+    press(&mut app, &[k(KeyCode::Char('S'))]).await;
+    let screen = draw(&app);
+    assert!(
+        screen.contains("Clé publique") && screen.contains(&pk),
+        "{screen}"
+    );
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+}
+
+#[tokio::test]
+async fn unlock_screen_then_quit() {
+    let Some(path) = config().await else { return };
+    let mut t = terminal();
+    let mut events = script(vec![
+        vec![ev(KeyCode::F(1)), Event::FocusGained],
+        text("faux"),
+        vec![ev(KeyCode::Enter)],
+        text("x"),
+        vec![ev(KeyCode::Backspace)],
+        text(MASTER),
+        vec![Event::Key(ctrl('m'))],
+        vec![Event::FocusLost, ev(KeyCode::Char('q'))],
+    ]);
+    main_loop(&mut t, &path, &mut events).await.unwrap();
+    assert!(events.0.is_empty());
+}
+
+#[tokio::test]
+async fn unlock_screen_escape_and_lock_cycle() {
+    let Some(path) = config().await else { return };
+    let mut t = terminal();
+    let mut events = script(vec![vec![ev(KeyCode::Esc)]]);
+    main_loop(&mut t, &path, &mut events).await.unwrap();
+
+    // Déverrouille, verrouille (L), puis quitte depuis l'écran verrouillé.
+    let mut events = script(vec![
+        text(MASTER),
+        vec![ev(KeyCode::Enter), ev(KeyCode::Char('L'))],
+    ]);
+    let err = main_loop(&mut t, &path, &mut events).await.unwrap_err();
+    assert!(err.to_string().contains("fin du script"));
+    assert!(screen(&t).contains("Coffre verrouillé"));
+}
+
+#[tokio::test]
+async fn first_run_setup() {
+    let Some(base) = testing::server_url() else {
+        return;
+    };
+    let parts = testing::parse_server_url(&base).unwrap();
+    let name = testing::create_database().await.unwrap();
+    let dir = testing::temp_dir("tui-setup");
+    let path = dir.join("config.toml");
+    let mut t = terminal();
+    let field = |v: &str| {
+        let mut e = vec![Event::Key(ctrl('u'))];
+        e.extend(text(v));
+        e.push(ev(KeyCode::Tab));
+        e
+    };
+    let mut events = script(vec![
+        field(&parts.host),
+        field("pas-un-port"),
+        field(&parts.user),
+        field(&name),
+        field(&parts.password),
+        field("m1"),
+        field("m2"),
+        vec![ev(KeyCode::Enter)], // mots de passe différents
+        vec![ev(KeyCode::BackTab), Event::Key(ctrl('u'))],
+        text("m1"),
+        vec![ev(KeyCode::Enter)], // port invalide
+        vec![ev(KeyCode::Tab), ev(KeyCode::Tab), Event::Key(ctrl('u'))],
+        text(&parts.port.to_string()),
+        vec![ev(KeyCode::Tab), ev(KeyCode::Tab), Event::Key(ctrl('u'))],
+        text("base_inexistante"), // base absente : erreur MariaDB
+        vec![ev(KeyCode::Enter), Event::Key(ctrl('u'))],
+        text(&name),
+        vec![
+            Event::Key(ctrl('j')),
+            Event::Resize(150, 40),
+            ev(KeyCode::Char('q')),
+        ],
+    ]);
+    main_loop(&mut t, &path, &mut events).await.unwrap();
+    assert!(path.exists());
+    // Le coffre de la base existe et s'ouvre avec le mot de passe maître.
+    Workspace::open(&path, "m1").await.unwrap();
+
+    let other = testing::temp_dir("tui-setup2").join("config.toml");
+    let mut events = script(vec![vec![ev(KeyCode::Esc)]]);
+    main_loop(&mut t, &other, &mut events).await.unwrap();
+    assert!(!other.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn gauges_and_lock_rendering() {
+    for (p, w) in [
+        (Some(10.0), 80),
+        (Some(70.0), 80),
+        (Some(95.0), 20),
+        (None, 80),
+    ] {
+        let l = ui::gauge_line("CPU", p, w);
+        assert!(l.to_string().starts_with("CPU"));
+    }
+    let mut t = terminal();
+    t.draw(|f| ui::draw_lock(f, 3, Some("Mot de passe incorrect")))
+        .unwrap();
+    let s = screen(&t);
+    assert!(s.contains("•••") && s.contains("incorrect"));
+}
+
+#[test]
+fn normalize_enter() {
+    assert_eq!(normalize(ctrl('m')).code, KeyCode::Enter);
+    assert_eq!(normalize(ctrl('j')).code, KeyCode::Enter);
+    assert_eq!(normalize(k(KeyCode::Char('m'))).code, KeyCode::Char('m'));
+    let _ = KeyEventKind::Press;
+}
+
+#[tokio::test]
+async fn poste_panel_and_refresh() {
+    let Some(mut app) = app().await else { return };
+    // Relevé sans poste : message d'attente.
+    app.poste = None;
+    app.selected = 0;
+    assert!(draw(&app).contains("Relevé en cours"));
+    for _ in 0..32 {
+        app.refresh_poste();
+    }
+    assert_eq!(app.rx_history.len(), 30);
+    let p = app.poste.as_mut().unwrap();
+    p.load = None;
+    p.sensors.clear();
+    p.power_watts = None;
+    assert!(draw(&app).contains("Aucun capteur lisible"));
+    let p = app.poste.as_mut().unwrap();
+    p.load = Some([0.42, 0.38, 0.35]);
+    p.power_watts = Some(38.0);
+    p.sensors = vec![rackline_core::poste::Sensor {
+        label: "CPU".into(),
+        value: "48 °C".into(),
+    }];
+    p.disks = vec![rackline_core::poste::DiskUsage {
+        mount: "/srv".into(),
+        used: 1 << 30,
+        total: 4 << 30,
+    }];
+    p.net = vec![rackline_core::poste::NetRate {
+        name: "enp5s0".into(),
+        rx: 1_258_291,
+        tx: 184_320,
+    }];
+    let s = draw(&app);
+    for txt in [
+        "0,42  0,38  0,35",
+        "38 W (RAPL)",
+        "48 °C",
+        "/srv",
+        "1,2 Mo/s",
+        "180 Ko/s",
+    ] {
+        assert!(s.contains(txt), "{txt} absent :\n{s}");
+    }
+}
+
+#[test]
+fn spark_bars() {
+    assert_eq!(ui::spark([0.0, 50.0, 100.0, 200.0], 100.0), "▁▅██");
+    assert_eq!(ui::spark([3.0], 0.0), "▁");
+    assert_eq!(ui::short_label("/opt/claude-code", 8), "/opt/cl…");
+    assert_eq!(ui::short_label("/srv", 8), "/srv");
+}
+
+/// Hôte joignable sur le serveur SSH de test, avec identifiant.
+async fn ssh_host(app: &mut App, srv: &testing::TestSsh) -> rackline_core::model::Host {
+    let key = app.ws.key().clone();
+    let cred = app
+        .ws
+        .db
+        .create_credential(&key, "test", testing::SSH_USER, testing::SSH_PASSWORD)
+        .await
+        .unwrap();
+    let h = app
+        .ws
+        .db
+        .create_host(&rackline_core::model::NewHost {
+            name: "srv-test".into(),
+            address: "127.0.0.1".into(),
+            port: srv.port,
+            credential_id: Some(cred),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    app.reload().await.unwrap();
+    app.selected = app
+        .items
+        .iter()
+        .position(|i| matches!(i, Item::Host { host, .. } if host.id == h.id))
+        .unwrap();
+    h
+}
+
+/// Attend que l'écran de la session active contienne `needle`.
+async fn screen_shows(app: &mut App, needle: &str) {
+    for _ in 0..250 {
+        app.pump_sessions();
+        if app
+            .active_term()
+            .is_some_and(|t| t.parser.screen().contents().contains(needle))
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("« {needle} » absent de l'écran");
+}
+
+#[tokio::test]
+async fn ssh_session_in_tab() {
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    ssh_host(&mut app, &srv).await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert_eq!(app.tabs.len(), 2);
+    assert!(
+        app.status.contains("empreinte enregistrée"),
+        "{}",
+        app.status
+    );
+    screen_shows(&mut app, "bienvenue").await;
+    // Les touches partent vers le shell, y compris q et les flèches.
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('q')),
+            ctrl('c'),
+            k(KeyCode::Up),
+            KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT),
+        ],
+    )
+    .await;
+    assert!(!app.quit);
+    screen_shows(&mut app, "q").await;
+    let s = draw(&app);
+    assert!(s.contains("srv-test — Alt+1 arbre"), "{s}");
+    assert!(s.contains("bienvenue sur test"));
+    app.resize_terms(100, 30);
+    screen_shows(&mut app, "taille 100x30").await;
+    // Retour à l'arbre puis à la session.
+    press(
+        &mut app,
+        &[KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT)],
+    )
+    .await;
+    assert_eq!(app.active_tab, 0);
+    assert!(app.has_live_sessions());
+    press(
+        &mut app,
+        &[KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT)],
+    )
+    .await;
+    // exit : la session se termine, w ferme l'onglet.
+    // (le serveur de test attend « exit » d'un bloc)
+    app.active_term().unwrap().send(b"exit\r");
+    for _ in 0..250 {
+        app.pump_sessions();
+        if !app.has_live_sessions() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!app.has_live_sessions());
+    assert!(
+        app.status.contains("session terminée (code 0)"),
+        "{}",
+        app.status
+    );
+    assert!(draw(&app).contains("(w ferme)"));
+    press(&mut app, &[k(KeyCode::Char('w'))]).await;
+    assert_eq!(app.tabs.len(), 1);
+
+    // Deuxième connexion : empreinte connue ; Alt+X ferme la session.
+    press(&mut app, &[k(KeyCode::Char('t'))]).await;
+    assert!(
+        app.status.starts_with("Connecté à srv-test"),
+        "{}",
+        app.status
+    );
+    press(
+        &mut app,
+        &[KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT)],
+    )
+    .await;
+    assert_eq!(app.tabs.len(), 1);
+    assert_eq!(app.status, "Session fermée.");
+}
+
+#[tokio::test]
+async fn ssh_empreinte_changee() {
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    let h = ssh_host(&mut app, &srv).await;
+    app.ws
+        .db
+        .trust_host_key(h.id, "ssh-ed25519", "SHA256:ancienne")
+        .await
+        .unwrap();
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert_eq!(app.tabs.len(), 1);
+    assert!(
+        app.status.contains("empreinte SSH changée"),
+        "{}",
+        app.status
+    );
+}
+
+#[test]
+fn touches_vers_le_shell() {
+    let b = |code, m| term::key_bytes(KeyEvent::new(code, m)).unwrap();
+    let none = KeyModifiers::NONE;
+    assert_eq!(b(KeyCode::Char('a'), none), b"a");
+    assert_eq!(b(KeyCode::Char('c'), KeyModifiers::CONTROL), [3]);
+    assert_eq!(b(KeyCode::Char(' '), KeyModifiers::CONTROL), [0]);
+    assert_eq!(b(KeyCode::Char('['), KeyModifiers::CONTROL), [0x1b]);
+    assert_eq!(b(KeyCode::Char('\\'), KeyModifiers::CONTROL), [0x1c]);
+    assert_eq!(b(KeyCode::Char(']'), KeyModifiers::CONTROL), [0x1d]);
+    assert!(term::key_bytes(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::CONTROL)).is_none());
+    assert_eq!(b(KeyCode::Char('f'), KeyModifiers::ALT), b"\x1bf");
+    for (code, seq) in [
+        (KeyCode::Enter, &b"\r"[..]),
+        (KeyCode::Backspace, &[0x7f]),
+        (KeyCode::Tab, b"\t"),
+        (KeyCode::BackTab, b"\x1b[Z"),
+        (KeyCode::Esc, &[0x1b]),
+        (KeyCode::Down, b"\x1b[B"),
+        (KeyCode::Right, b"\x1b[C"),
+        (KeyCode::Left, b"\x1b[D"),
+        (KeyCode::Home, b"\x1b[H"),
+        (KeyCode::End, b"\x1b[F"),
+        (KeyCode::PageUp, b"\x1b[5~"),
+        (KeyCode::PageDown, b"\x1b[6~"),
+        (KeyCode::Delete, b"\x1b[3~"),
+        (KeyCode::Insert, b"\x1b[2~"),
+        (KeyCode::F(1), b"\x1bOP"),
+        (KeyCode::F(4), b"\x1bOS"),
+        (KeyCode::F(5), b"\x1b[15~"),
+        (KeyCode::F(12), b"\x1b[24~"),
+    ] {
+        assert_eq!(b(code, none), seq, "{code:?}");
+    }
+    assert!(term::key_bytes(KeyEvent::new(KeyCode::F(13), none)).is_none());
+}
+
+#[test]
+fn rendu_vt100() {
+    let mut p = vt100::Parser::new(3, 20, 0);
+    p.process(
+        "\x1b[1;31mrouge\x1b[0m \x1b[44;3;4mbleu\x1b[0m \x1b[7minv\x1b[0m \x1b[38;2;1;2;3mrgb 字"
+            .as_bytes(),
+    );
+    let area = ratatui::layout::Rect::new(0, 0, 20, 3);
+    let mut buf = ratatui::buffer::Buffer::empty(area);
+    term::render(p.screen(), area, &mut buf);
+    assert_eq!(buf[(0, 0)].symbol(), "r");
+    assert_eq!(buf[(0, 0)].fg, ratatui::style::Color::Indexed(1));
+    assert!(
+        buf[(0, 0)]
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD)
+    );
+    assert_eq!(buf[(6, 0)].bg, ratatui::style::Color::Indexed(4));
+    assert!(
+        buf[(11, 0)]
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    );
+    assert_eq!(buf[(15, 0)].fg, ratatui::style::Color::Rgb(1, 2, 3));
+    // Curseur visible : case inversée.
+    let (r, c) = p.screen().cursor_position();
+    assert!(
+        buf[(c, r)]
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    );
+}
+
+#[tokio::test]
+async fn metriques_d_un_hote() {
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    let h = ssh_host(&mut app, &srv).await;
+    assert!(draw(&app).contains("Relevé sans agent en cours"));
+    app.request_metrics(false).await;
+    assert!(matches!(app.metrics.get(&h.id), Some(HostMetrics::Loading)));
+    // Déjà en cours : pas de second relevé.
+    app.request_metrics(true).await;
+    for _ in 0..250 {
+        if app.pump_metrics() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let s = draw(&app);
+    for txt in [
+        "Proxmox VE 8.3.2",
+        "Debian GNU/Linux 12",
+        "12 j 4 h",
+        "48 °C",
+        "relevé il y a",
+    ] {
+        assert!(s.contains(txt), "{txt} absent :\n{s}");
+    }
+    // Récent : pas de nouveau relevé ; m force.
+    app.request_metrics(false).await;
+    assert!(matches!(
+        app.metrics.get(&h.id),
+        Some(HostMetrics::Ready(..))
+    ));
+    press(&mut app, &[k(KeyCode::Char('m'))]).await;
+    assert!(matches!(app.metrics.get(&h.id), Some(HostMetrics::Loading)));
+
+    // Hôte sans identifiant : échec immédiat, affiché en rouge.
+    let bare = app
+        .ws
+        .db
+        .create_host(&rackline_core::model::NewHost {
+            name: "nu".into(),
+            address: "127.0.0.1".into(),
+            port: 22,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    app.reload().await.unwrap();
+    app.selected = app
+        .items
+        .iter()
+        .position(|i| matches!(i, Item::Host { host, .. } if host.id == bare.id))
+        .unwrap();
+    app.request_metrics(false).await;
+    assert!(draw(&app).contains("Relevé impossible"));
+}
+
+#[tokio::test]
+async fn tunnel_dans_la_barre() {
+    let Some(path) = config().await else { return };
+    let peer = testing::wg_peer().await;
+    testing::route_db_through(&path, MASTER, &peer);
+    let ws = Workspace::open(&path, MASTER).await.unwrap();
+    let app = App::new(ws).await.unwrap();
+    let screen = draw(&app);
+    assert!(
+        screen.contains("● wg 10.66.0.2/32 · poignée il y a"),
+        "{screen}"
+    );
+    assert!(screen.contains("MariaDB"));
+}
+
+#[test]
+fn age_de_la_poignee() {
+    use std::time::Duration;
+    assert_eq!(ui::handshake_text(None), "jamais");
+    assert_eq!(
+        ui::handshake_text(Some(Duration::from_secs(5))),
+        "poignée il y a 5 s"
+    );
+    assert_eq!(
+        ui::handshake_text(Some(Duration::from_secs(150))),
+        "poignée il y a 2 min"
+    );
+}
+
+fn alt(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)
+}
+
+fn status_has(app: &App, needle: &str) {
+    assert!(app.status.contains(needle), "{} ≠ {needle}", app.status);
+}
+
+#[tokio::test]
+async fn sftp_dans_un_onglet() {
+    if testing::sftp_server_bin().is_none() {
+        return;
+    }
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    std::fs::create_dir(srv.sftp_root.join("etc")).unwrap();
+    std::fs::write(srv.sftp_root.join("etc/motd"), "salut").unwrap();
+    std::fs::write(srv.sftp_root.join("notes.txt"), "bonjour").unwrap();
+    let local = testing::temp_dir("tui-sftp");
+    std::fs::create_dir_all(&local).unwrap();
+    app.local_dir = local.clone();
+    ssh_host(&mut app, &srv).await;
+
+    press(&mut app, &[k(KeyCode::Char('f'))]).await;
+    assert_eq!(app.tabs.len(), 2);
+    status_has(&app, "empreinte enregistrée");
+    let screen = draw(&app);
+    assert!(
+        screen.contains("⇅ srv-test") && screen.contains("etc/"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("notes.txt") && screen.contains("7 o"),
+        "{screen}"
+    );
+
+    // Entrer dans etc/, récupérer motd, remonter.
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(app.active_files().unwrap().cwd.ends_with("/etc"));
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    status_has(&app, "récupéré");
+    assert_eq!(
+        std::fs::read_to_string(local.join("motd")).unwrap(),
+        "salut"
+    );
+    press(&mut app, &[k(KeyCode::Backspace)]).await;
+    assert_eq!(app.active_files().unwrap().current().unwrap().name, "etc");
+    // d sur un dossier : refusé.
+    press(&mut app, &[k(KeyCode::Char('d'))]).await;
+    status_has(&app, "sélectionnez un fichier");
+    press(&mut app, &[k(KeyCode::Down), k(KeyCode::Char('d'))]).await;
+    assert!(local.join("notes.txt").exists());
+
+    // Envoyer un fichier local.
+    std::fs::write(local.join("envoi.txt"), "depuis rackline").unwrap();
+    press(&mut app, &[k(KeyCode::Char('u'))]).await;
+    typ(&mut app, "envoi.txt").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    status_has(&app, "envoyé");
+    assert_eq!(
+        std::fs::read_to_string(srv.sftp_root.join("envoi.txt")).unwrap(),
+        "depuis rackline"
+    );
+    assert_eq!(
+        app.active_files().unwrap().current().unwrap().name,
+        "envoi.txt"
+    );
+
+    // Nouveau dossier, renommage, suppression avec confirmation.
+    press(&mut app, &[k(KeyCode::Char('m'))]).await;
+    typ(&mut app, "neuf").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(srv.sftp_root.join("neuf").is_dir());
+    let b = app.active_files_mut().unwrap();
+    b.selected = b
+        .entries
+        .iter()
+        .position(|e| e.name == "envoi.txt")
+        .unwrap();
+    press(&mut app, &[k(KeyCode::Char('r')), ctrl('u')]).await;
+    typ(&mut app, "renomme.txt").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(srv.sftp_root.join("renomme.txt").exists());
+    press(&mut app, &[k(KeyCode::Char('x'))]).await;
+    assert!(matches!(app.mode, Mode::Confirm { .. }));
+    press(&mut app, &[k(KeyCode::Char('n'))]).await;
+    assert!(srv.sftp_root.join("renomme.txt").exists());
+    press(&mut app, &[k(KeyCode::Delete), k(KeyCode::Char('o'))]).await;
+    status_has(&app, "supprimé");
+    assert!(!srv.sftp_root.join("renomme.txt").exists());
+
+    // Valeur vide refusée, fichier local absent signalé.
+    press(&mut app, &[k(KeyCode::Char('m')), k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.as_deref() == Some("valeur vide")));
+    press(&mut app, &[k(KeyCode::Esc), k(KeyCode::Char('u'))]).await;
+    typ(&mut app, "absent.bin").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.is_some()));
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+
+    // Navigation, actualisation, Alt+1 puis retour, fermeture.
+    press(
+        &mut app,
+        &[
+            k(KeyCode::PageDown),
+            k(KeyCode::PageUp),
+            k(KeyCode::Char('j')),
+            k(KeyCode::Char('k')),
+            k(KeyCode::F(5)),
+        ],
+    )
+    .await;
+    status_has(&app, "Actualisé");
+    press(&mut app, &[alt('1')]).await;
+    assert_eq!(app.active_tab, 0);
+    press(&mut app, &[alt('2'), alt('z')]).await;
+    assert_eq!(app.tabs.len(), 2);
+    press(&mut app, &[alt('x')]).await;
+    assert_eq!(app.tabs.len(), 1);
+    status_has(&app, "SFTP fermée");
+    std::fs::remove_dir_all(local).unwrap();
+}
+
+#[tokio::test]
+async fn sftp_hote_injoignable() {
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    let h = ssh_host(&mut app, &srv).await;
+    app.ws
+        .db
+        .update_host(
+            h.id,
+            &rackline_core::model::NewHost {
+                name: h.name.clone(),
+                address: h.address.clone(),
+                port: 1,
+                credential_id: h.credential_id,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    app.reload().await.unwrap();
+    press(&mut app, &[k(KeyCode::Char('f'))]).await;
+    assert_eq!(app.tabs.len(), 1);
+    assert!(app.status.starts_with("srv-test :"), "{}", app.status);
+}
+
+#[tokio::test]
+async fn importer_des_hotes() {
+    let Some(mut app) = app().await else { return };
+    let dir = testing::temp_dir("tui-import");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config"),
+        "Host pve9\n HostName 10.0.10.9\n User root\nHost rb9\n HostName 192.168.88.9\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("vide"), "Host *\n User x\n").unwrap();
+    std::fs::write(
+        dir.join("cons.xml"),
+        r#"<Connections><Node Name="Labo" Type="Container"><Node Name="sw9" Type="Connection" Hostname="10.1.1.9" Protocol="SSH2"/></Node></Connections>"#,
+    )
+    .unwrap();
+
+    press(&mut app, &[k(KeyCode::Char('I'))]).await;
+    let screen = draw(&app);
+    assert!(
+        screen.contains("Importer des hôtes") && screen.contains("~/.ssh/config"),
+        "{screen}"
+    );
+    // Changer de source change le chemin proposé.
+    press(&mut app, &[k(KeyCode::Right)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.fields[1].value == "~/confCons.xml"));
+    press(&mut app, &[k(KeyCode::Left)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.fields[1].value == "~/.ssh/config"));
+
+    // Fichier absent, puis fichier sans hôte.
+    press(&mut app, &[k(KeyCode::Tab), ctrl('u')]).await;
+    typ(&mut app, &dir.join("absent").display().to_string()).await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("absent")));
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, &dir.join("vide").display().to_string()).await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(
+        matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("aucun hôte"))
+    );
+
+    // Import réel.
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, &dir.join("config").display().to_string()).await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(app.mode, Mode::Normal), "{:?}", app.mode);
+    status_has(&app, "2 hôte(s) importé(s)");
+    status_has(&app, "identifiant à associer : pve9");
+    assert!(draw(&app).contains("rb9"));
+
+    // mRemoteNG, dans une catégorie choisie.
+    app.ws.db.create_category(None, "Sites").await.unwrap();
+    app.reload().await.unwrap();
+    app.selected = 0;
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('I')),
+            k(KeyCode::Right),
+            k(KeyCode::Tab),
+            ctrl('u'),
+        ],
+    )
+    .await;
+    typ(&mut app, &dir.join("cons.xml").display().to_string()).await;
+    press(
+        &mut app,
+        &[k(KeyCode::Tab), k(KeyCode::Right), k(KeyCode::Enter)],
+    )
+    .await;
+    status_has(&app, "1 hôte(s) importé(s)");
+    status_has(&app, "1 catégorie(s)");
+    let sw = app.ws.db.host_by_name("sw9").await.unwrap();
+    let cats = app.ws.db.categories().await.unwrap();
+    let labo = cats.iter().find(|c| Some(c.id) == sw.category_id).unwrap();
+    assert_eq!(labo.name, "Labo");
+    let parent = cats.iter().find(|c| Some(c.id) == labo.parent_id).unwrap();
+    assert_eq!(parent.name, "Sites");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn vue_divisee() {
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    ssh_host(&mut app, &srv).await;
+    // Sans deux sessions, Alt+O ne fait rien.
+    press(&mut app, &[alt('s'), alt('o')]).await;
+    assert!(app.split && app.active_tab == 0);
+    assert_eq!(app.partner_tab(), None);
+    press(&mut app, &[alt('s')]).await;
+    status_has(&app, "Vue simple");
+
+    app.resize_terms(100, 30);
+    assert_eq!(app.term_size, (100, 30));
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    screen_shows(&mut app, "bienvenue").await;
+    press(&mut app, &[alt('1'), k(KeyCode::Char('t'))]).await;
+    screen_shows(&mut app, "bienvenue").await;
+    assert_eq!((app.tabs.len(), app.active_tab), (3, 2));
+
+    // Alt+S depuis un shell : deux cadres, terminaux à mi-largeur.
+    press(&mut app, &[alt('s')]).await;
+    status_has(&app, "Vue divisée");
+    app.resize_terms(100, 30);
+    assert_eq!(app.term_size, (49, 30));
+    assert_eq!(app.partner_tab(), Some(1));
+    let screen = draw(&app);
+    assert!(screen.contains("● srv-test"), "{screen}");
+    assert!(screen.contains("Alt+O autre cadre"), "{screen}");
+    assert_eq!(screen.matches("srv-test —").count(), 2, "{screen}");
+
+    // Alt+O : le focus passe à l'autre cadre, et les touches y vont.
+    press(&mut app, &[alt('o')]).await;
+    assert_eq!(app.active_tab, 1);
+    assert_eq!(app.partner_tab(), Some(2));
+    typ(&mut app, "gauche").await;
+    screen_shows(&mut app, "gauche").await;
+    press(&mut app, &[alt('o')]).await;
+    assert_eq!(app.active_tab, 2);
+
+    // Un onglet SFTP peut aussi être en vis-à-vis.
+    if testing::sftp_server_bin().is_some() {
+        press(&mut app, &[alt('1'), k(KeyCode::Char('f'))]).await;
+        assert_eq!(app.active_tab, 3);
+        assert_eq!(app.partner_tab(), Some(1));
+        assert!(draw(&app).contains("⇅ srv-test"));
+    }
+    press(&mut app, &[alt('s')]).await;
+    app.resize_terms(100, 30);
+    assert_eq!(app.term_size, (100, 30));
+    assert_eq!(app.partner_tab(), None);
+}

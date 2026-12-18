@@ -1,0 +1,536 @@
+//! Tests de la logique GUI (sans fenêtre Tauri).
+
+use super::*;
+use rackline_core::testing;
+
+const MASTER: &str = "maitre-gui";
+
+/// État déverrouillé sur une base jetable ; `None` sans MariaDB de test.
+async fn state() -> Option<GuiState> {
+    let path = testing::test_config(&testing::temp_dir("gui"), MASTER).await?;
+    let s = GuiState::new(path);
+    s.unlock(MASTER).await.unwrap();
+    Some(s)
+}
+
+fn host_form(name: &str, category_id: Option<Id>) -> HostForm {
+    HostForm {
+        id: None,
+        category_id,
+        name: name.into(),
+        address: "10.0.0.1".into(),
+        port: 22,
+        kind: "linux".into(),
+        credential_id: None,
+        ssh_key_id: None,
+        notes: String::new(),
+    }
+}
+
+const PRIV: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n";
+const PUB: &str = "ssh-ed25519 AAAAC3Nza test@poste";
+
+#[tokio::test]
+async fn statut_sans_configuration() {
+    let dir = testing::temp_dir("gui-vide");
+    let s = GuiState::new(dir.join("config.toml"));
+    let st = s.status().await;
+    assert!(!st.configured);
+    assert!(!st.unlocked);
+    assert_eq!(st.hosts, 0);
+    assert!(matches!(s.tree().await, Err(Error::Locked)));
+    assert!(s.unlock("x").await.is_err());
+}
+
+#[tokio::test]
+async fn premier_lancement() {
+    let Some(url) = testing::server_url() else {
+        return;
+    };
+    let parts = testing::parse_server_url(&url).unwrap();
+    let name = testing::create_database().await.unwrap();
+    let dir = testing::temp_dir("gui-setup");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    let s = GuiState::new(path.clone());
+    let form = |master: &str, db: &str| SetupForm {
+        host: parts.host.clone(),
+        port: parts.port,
+        user: parts.user.clone(),
+        name: db.into(),
+        db_password: parts.password.clone(),
+        master: master.into(),
+    };
+    assert!(matches!(
+        s.setup(form("", &name)).await,
+        Err(Error::Invalid(_))
+    ));
+    // Base inexistante : la configuration n'est pas conservée.
+    assert!(s.setup(form("m", "rackline_absente_x")).await.is_err());
+    assert!(!path.exists());
+    s.setup(form("m", &name)).await.unwrap();
+    let st = s.status().await;
+    assert!(st.configured && st.unlocked);
+    assert!(st.database.starts_with(&name));
+    s.lock().await;
+    let st = s.status().await;
+    assert!(!st.unlocked);
+    assert!(st.database.starts_with(&name));
+}
+
+#[tokio::test]
+async fn hotes_et_categories() {
+    let Some(s) = state().await else { return };
+    let prod = s.create_category(None, "Prod").await.unwrap();
+    let lab = s.create_category(None, "Lab").await.unwrap();
+    let sub = s.create_category(Some(prod), "PVE").await.unwrap();
+
+    let h = s.save_host(host_form("pve1", Some(sub))).await.unwrap();
+    let mut f = host_form("pve1-bis", Some(sub));
+    f.id = Some(h.id);
+    f.kind = "proxmox".into();
+    f.port = 2222;
+    let h2 = s.save_host(f).await.unwrap();
+    assert_eq!(h2.id, h.id);
+    assert_eq!(h2.port, 2222);
+    let mut bad = host_form("x", None);
+    bad.kind = "amiga".into();
+    assert!(s.save_host(bad).await.is_err());
+
+    let d = s.host_detail(h.id).await.unwrap();
+    assert_eq!(d.category_path.as_deref(), Some("Prod/PVE"));
+    assert!(d.credential.is_none() && d.ssh_key.is_none() && d.fingerprints.is_empty());
+
+    s.move_host(h.id, None).await.unwrap();
+    assert_eq!(s.tree().await.unwrap().uncategorized.len(), 1);
+    assert_eq!(s.status().await.hosts, 1);
+
+    s.update_category(sub, "Proxmox", Some(lab)).await.unwrap();
+    s.update_category(sub, "Proxmox 2", Some(lab))
+        .await
+        .unwrap();
+    assert!(s.update_category(lab, "Lab", Some(sub)).await.is_err());
+    s.shift_category(lab, -1).await.unwrap();
+    let t = s.tree().await.unwrap();
+    assert_eq!(t.roots[0].category.name, "Lab");
+    assert_eq!(t.roots[0].children[0].category.name, "Proxmox 2");
+
+    s.delete_category(prod).await.unwrap();
+    s.delete_host(h.id).await.unwrap();
+    assert!(s.host_detail(h.id).await.is_err());
+}
+
+#[tokio::test]
+async fn coffre_et_fiche_complete() {
+    let Some(s) = state().await else { return };
+    assert!(matches!(
+        s.add_credential(" ", "u", "p").await,
+        Err(Error::Invalid(_))
+    ));
+    let c = s
+        .add_credential("admin-lan", "root", "secret")
+        .await
+        .unwrap();
+    let k = s.import_key("cle", PRIV, PUB).await.unwrap();
+
+    let dir = testing::temp_dir("gui-cle");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("id_test");
+    std::fs::write(&file, PRIV).unwrap();
+    std::fs::write(dir.join("id_test.pub"), PUB).unwrap();
+    let k2 = s
+        .import_key("fichier", file.to_str().unwrap(), "")
+        .await
+        .unwrap();
+    let other = dir.join("autre.pub");
+    std::fs::write(&other, "ssh-rsa AAAAB autre").unwrap();
+    let k3 = s
+        .import_key("fichier2", file.to_str().unwrap(), other.to_str().unwrap())
+        .await
+        .unwrap();
+
+    let v = s.vault().await.unwrap();
+    assert_eq!(v.credentials.len(), 1);
+    assert_eq!(v.credentials[0].username, "root");
+    assert_eq!(v.keys.len(), 3);
+    assert_eq!(v.keys[0].key_type, "ssh-ed25519");
+    assert_eq!(v.keys[2].key_type, "ssh-rsa");
+
+    let mut f = host_form("srv", None);
+    f.credential_id = Some(c);
+    f.ssh_key_id = Some(k);
+    let h = s.save_host(f).await.unwrap();
+    s.with_ws(async |ws| {
+        ws.db
+            .trust_host_key(h.id, "ssh-ed25519", "SHA256:abc")
+            .await
+    })
+    .await
+    .unwrap();
+    let d = s.host_detail(h.id).await.unwrap();
+    assert_eq!(d.credential.as_deref(), Some("admin-lan (root)"));
+    assert_eq!(d.ssh_key.as_deref(), Some("cle"));
+    assert_eq!(d.fingerprints, vec!["ssh-ed25519 SHA256:abc".to_owned()]);
+
+    s.delete_host(h.id).await.unwrap();
+    s.delete_credential(c).await.unwrap();
+    for id in [k, k2, k3] {
+        s.delete_key(id).await.unwrap();
+    }
+    let v = s.vault().await.unwrap();
+    assert!(v.credentials.is_empty() && v.keys.is_empty());
+}
+
+#[test]
+fn materiel_de_cle_invalide() {
+    assert!(matches!(
+        read_key_material(PRIV, ""),
+        Err(Error::Invalid(_))
+    ));
+    assert!(read_key_material("/chemin/absent", "").is_err());
+    let dir = testing::temp_dir("gui-pascle");
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("pas-une-cle");
+    std::fs::write(&f, "bonjour").unwrap();
+    assert!(matches!(
+        read_key_material(f.to_str().unwrap(), PUB),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn chemin_personnel() {
+    let home = std::env::var_os("HOME").unwrap();
+    assert_eq!(expand_home("~/x"), Path::new(&home).join("x"));
+    assert_eq!(expand_home("/etc/x"), PathBuf::from("/etc/x"));
+}
+
+#[tokio::test]
+async fn reglages() {
+    let Some(s) = state().await else { return };
+    let mut r = s.settings().await.unwrap();
+    assert!(!r.tunnel_enabled && !r.has_private_key);
+    r.tunnel_enabled = true;
+    assert!(matches!(
+        s.save_settings(r.clone()).await,
+        Err(Error::Invalid(_))
+    ));
+    r.private_key = "pas-une-cle".into();
+    assert!(matches!(
+        s.save_settings(r.clone()).await,
+        Err(Error::Config(_))
+    ));
+    // Clé générée, mais le reste manque encore.
+    r.private_key = "générer".into();
+    assert!(matches!(
+        s.save_settings(r.clone()).await,
+        Err(Error::Config(_))
+    ));
+    let (_, pair) = rackline_core::tunnel::generate_keypair().unwrap();
+    r.private_key = String::new();
+    r.tunnel_address = " 10.8.0.2/32 ".into();
+    r.peer_public_key = pair;
+    r.endpoint = "vpn.example.net:51820".into();
+    r.lock_after_minutes = 5;
+    s.save_settings(r).await.unwrap();
+    let r = s.settings().await.unwrap();
+    assert!(r.tunnel_enabled && r.has_private_key);
+    assert_eq!(r.tunnel_address, "10.8.0.2/32");
+    assert!(r.private_key.is_empty());
+    assert_eq!(r.public_key.len(), 44);
+    let st = s.status().await;
+    assert_eq!(st.lock_after_minutes, 5);
+    // Activé mais pas encore monté (au prochain déverrouillage).
+    assert!(st.tunnel_enabled && !st.tunnel_mounted && !st.tunnel_up);
+    // Le réglage est bien écrit sur disque.
+    let cfg = Config::load(&s.config_path).unwrap();
+    assert!(cfg.tunnel.enabled);
+}
+
+#[tokio::test]
+async fn metriques_du_poste() {
+    let dir = testing::temp_dir("gui-poste");
+    let locked = GuiState::new(dir.join("config.toml"));
+    assert!(matches!(locked.poste().await, Err(Error::Locked)));
+    let Some(s) = state().await else { return };
+    let p = s.poste().await.unwrap();
+    assert!(p.threads >= 1 && p.mem_total > 0);
+    assert!(!p.hostname.is_empty());
+}
+
+#[tokio::test]
+async fn verrouillage_par_inactivite() {
+    let Some(s) = state().await else { return };
+    s.tree().await.unwrap();
+    s.expire().await;
+    assert!(matches!(s.tree().await, Err(Error::Locked)));
+    assert!(!s.status().await.unlocked);
+
+    // Délai 0 : jamais de verrouillage automatique.
+    s.unlock(MASTER).await.unwrap();
+    let mut r = s.settings().await.unwrap();
+    r.lock_after_minutes = 0;
+    s.save_settings(r).await.unwrap();
+    s.expire().await;
+    s.tree().await.unwrap();
+}
+
+/// Collecte la sortie des sessions pour les tests.
+#[derive(Default)]
+struct Collect {
+    out: std::sync::Mutex<Vec<(u32, String)>>,
+}
+
+impl SessionSink for Collect {
+    fn data(&self, id: u32, data: Vec<u8>) {
+        self.out
+            .lock()
+            .unwrap()
+            .push((id, String::from_utf8_lossy(&data).into_owned()));
+    }
+
+    fn closed(&self, id: u32, reason: String) {
+        self.out.lock().unwrap().push((id, format!("[{reason}]")));
+    }
+}
+
+impl Collect {
+    async fn wait(&self, id: u32, needle: &str) {
+        for _ in 0..250 {
+            if self
+                .out
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(i, s)| *i == id && s.contains(needle))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("« {needle} » jamais reçu sur la session {id}");
+    }
+}
+
+#[tokio::test]
+async fn sessions_ssh() {
+    let Some(s) = state().await else { return };
+    let srv = testing::ssh_server().await;
+    let cred = s
+        .add_credential("test", testing::SSH_USER, testing::SSH_PASSWORD)
+        .await
+        .unwrap();
+    let mut f = host_form("srv", None);
+    f.address = "127.0.0.1".into();
+    f.port = srv.port;
+    f.credential_id = Some(cred);
+    let h = s.save_host(f).await.unwrap();
+    let sink = Arc::new(Collect::default());
+
+    let o = s.ssh_open(h.id, 80, 24, sink.clone()).await.unwrap();
+    assert!(
+        o.new_fingerprint
+            .unwrap()
+            .contains(&srv.host_key.fingerprint)
+    );
+    sink.wait(o.id, "bienvenue").await;
+    s.ssh_write(o.id, b"pwd").unwrap();
+    sink.wait(o.id, "pwd").await;
+    s.ssh_resize(o.id, 132, 43).unwrap();
+    sink.wait(o.id, "taille 132x43").await;
+    assert_eq!(s.status().await.sessions, 1);
+
+    // Verrouiller ne ferme pas la session ; en ouvrir une autre est refusé.
+    s.lock().await;
+    s.ssh_write(o.id, b"encore").unwrap();
+    sink.wait(o.id, "encore").await;
+    assert!(matches!(
+        s.ssh_open(h.id, 80, 24, sink.clone()).await,
+        Err(Error::Locked)
+    ));
+    s.unlock(MASTER).await.unwrap();
+
+    // Deuxième session : empreinte déjà connue ; exit la termine.
+    let o2 = s.ssh_open(h.id, 80, 24, sink.clone()).await.unwrap();
+    assert_eq!(o2.new_fingerprint, None);
+    s.ssh_write(o2.id, b"exit\r").unwrap();
+    sink.wait(o2.id, "[session terminée (code 0)]").await;
+    s.ssh_close(o2.id);
+    s.ssh_close(o.id);
+    sink.wait(o.id, "[session terminée]").await;
+    s.ssh_close(o.id);
+    assert!(matches!(s.ssh_write(o.id, b"x"), Err(Error::NotFound(_))));
+    assert!(s.ssh_resize(o.id, 1, 1).is_err());
+    assert_eq!(s.status().await.sessions, 0);
+
+    // Empreinte changée, puis oubliée.
+    s.with_ws(async |ws| ws.db.forget_host_keys(h.id).await)
+        .await
+        .unwrap();
+    s.with_ws(async |ws| ws.db.trust_host_key(h.id, "ssh-ed25519", "SHA256:x").await)
+        .await
+        .unwrap();
+    assert!(matches!(
+        s.ssh_open(h.id, 80, 24, sink.clone()).await,
+        Err(Error::HostKeyChanged(_))
+    ));
+    s.forget_host_keys(h.id).await.unwrap();
+    let o3 = s.ssh_open(h.id, 80, 24, sink.clone()).await.unwrap();
+    assert!(o3.new_fingerprint.is_some());
+    s.ssh_close(o3.id);
+}
+
+#[tokio::test]
+async fn metriques_d_un_hote() {
+    let Some(s) = state().await else { return };
+    let srv = testing::ssh_server().await;
+    let cred = s
+        .add_credential("test", testing::SSH_USER, testing::SSH_PASSWORD)
+        .await
+        .unwrap();
+    let mut f = host_form("rb", None);
+    f.address = "127.0.0.1".into();
+    f.port = srv.port;
+    f.kind = "routeros".into();
+    f.credential_id = Some(cred);
+    let h = s.save_host(f).await.unwrap();
+    let m = s.host_metrics(h.id).await.unwrap();
+    assert_eq!(m.model.as_deref(), Some("RB5009UG+S+"));
+    assert_eq!(m.cpu, Some(3.0));
+    // Empreinte enregistrée au premier relevé.
+    assert_eq!(s.host_detail(h.id).await.unwrap().fingerprints.len(), 1);
+    s.lock().await;
+    assert!(matches!(s.host_metrics(h.id).await, Err(Error::Locked)));
+}
+
+#[tokio::test]
+async fn tunnel_monte() {
+    let Some(path) = testing::test_config(&testing::temp_dir("gui-wg"), MASTER).await else {
+        return;
+    };
+    let peer = testing::wg_peer().await;
+    testing::route_db_through(&path, MASTER, &peer);
+    let s = GuiState::new(path);
+    s.unlock(MASTER).await.unwrap();
+    let st = s.status().await;
+    assert!(st.tunnel_mounted && st.tunnel_up, "{st:?}");
+    assert!(st.tunnel_handshake.unwrap() < 60);
+    assert!(st.database.contains("10.66.0.1:3306"));
+    s.lock().await;
+    let st = s.status().await;
+    assert!(st.tunnel_enabled && !st.tunnel_mounted);
+}
+
+#[tokio::test]
+async fn transferts_sftp() {
+    if testing::sftp_server_bin().is_none() {
+        return;
+    }
+    let Some(s) = state().await else { return };
+    let srv = testing::ssh_server().await;
+    std::fs::write(srv.sftp_root.join("motd"), "salut").unwrap();
+    let cred = s
+        .add_credential("test", testing::SSH_USER, testing::SSH_PASSWORD)
+        .await
+        .unwrap();
+    let mut f = host_form("srv", None);
+    f.address = "127.0.0.1".into();
+    f.port = srv.port;
+    f.credential_id = Some(cred);
+    let h = s.save_host(f).await.unwrap();
+    let dl = testing::temp_dir("gui-dl");
+    std::fs::create_dir_all(&dl).unwrap();
+    *s.download_dir.lock().unwrap() = dl.clone();
+
+    let o = s.sftp_open(h.id).await.unwrap();
+    assert!(o.new_fingerprint.is_some());
+    let home = o.home.clone();
+    let l = s.sftp_list(o.id, &home).await.unwrap();
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0].name, "motd");
+
+    let local = s
+        .sftp_download(o.id, &format!("{home}/motd"))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), "salut");
+    assert!(local.starts_with(dl.to_str().unwrap()));
+    assert!(s.sftp_download(o.id, "/").await.is_err());
+
+    s.sftp_upload(o.id, &home, "envoi.txt", b"gui")
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(srv.sftp_root.join("envoi.txt")).unwrap(),
+        "gui"
+    );
+    assert!(s.sftp_upload(o.id, &home, "a/b", b"x").await.is_err());
+    assert!(s.sftp_upload(o.id, &home, "", b"x").await.is_err());
+    s.sftp_mkdir(o.id, &format!("{home}/d")).await.unwrap();
+    s.sftp_rename(
+        o.id,
+        &format!("{home}/envoi.txt"),
+        &format!("{home}/d/e.txt"),
+    )
+    .await
+    .unwrap();
+    assert!(srv.sftp_root.join("d/e.txt").exists());
+    s.sftp_remove(o.id, &format!("{home}/d/e.txt"), false)
+        .await
+        .unwrap();
+    s.sftp_remove(o.id, &format!("{home}/d"), true)
+        .await
+        .unwrap();
+
+    // Verrouillé : la session reste, mais aucune opération.
+    s.lock().await;
+    assert!(matches!(s.sftp_list(o.id, &home).await, Err(Error::Locked)));
+    s.unlock(MASTER).await.unwrap();
+    assert_eq!(s.sftp_list(o.id, &home).await.unwrap().len(), 1);
+    s.sftp_close(o.id).await;
+    assert!(matches!(
+        s.sftp_list(o.id, &home).await,
+        Err(Error::NotFound(_))
+    ));
+    std::fs::remove_dir_all(dl).unwrap();
+}
+
+#[tokio::test]
+async fn importer_des_hotes() {
+    let Some(s) = state().await else { return };
+    let dir = testing::temp_dir("gui-import");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config"),
+        "Host lab1\n HostName 10.2.0.1\n Port 2201\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("vide"), "").unwrap();
+    let p = |n: &str| dir.join(n).display().to_string();
+    assert!(s.import_hosts("putty", &p("config"), None).await.is_err());
+    assert!(
+        s.import_hosts("~/.ssh/config", &p("absent"), None)
+            .await
+            .is_err()
+    );
+    assert!(
+        s.import_hosts("~/.ssh/config", &p("vide"), None)
+            .await
+            .is_err()
+    );
+    let cat = s.create_category(None, "Import").await.unwrap();
+    let r = s
+        .import_hosts("~/.ssh/config", &p("config"), Some(cat))
+        .await
+        .unwrap();
+    assert_eq!(r.created, ["lab1"]);
+    let tree = s.tree().await.unwrap();
+    let h = &tree.roots[0].hosts[0];
+    assert_eq!((h.name.as_str(), h.port), ("lab1", 2201));
+    s.lock().await;
+    assert!(matches!(
+        s.import_hosts("~/.ssh/config", &p("config"), None).await,
+        Err(Error::Locked)
+    ));
+    std::fs::remove_dir_all(dir).unwrap();
+}
