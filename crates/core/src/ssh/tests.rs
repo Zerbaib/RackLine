@@ -65,11 +65,20 @@ async fn mot_de_passe_echo_taille_et_sortie() {
 async fn cle_privee_et_empreinte_connue() {
     let srv = testing::ssh_server().await;
     let t = target(srv.port, vec![Auth::Key(srv.client_key.clone())]);
-    let (mut shell, _) = open_shell(&t, &[srv.host_key.clone()], 80, 24)
+    let (mut shell, _) = open_shell(&t, std::slice::from_ref(&srv.host_key), 80, 24)
         .await
         .unwrap();
     wait_for(&mut shell, "bienvenue").await;
-    shell.close();
+    let (writer, events) = shell.split();
+    let mut shell = Shell {
+        tx: writer.0.clone(),
+        events,
+    };
+    writer.resize(90, 20);
+    wait_for(&mut shell, "taille 90x20").await;
+    writer.write(b"abc");
+    wait_for(&mut shell, "abc").await;
+    writer.close();
     assert_eq!(closed(&mut shell).await, None);
 }
 
