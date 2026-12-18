@@ -825,7 +825,11 @@ fn draw_form(f: &mut Frame, form: &super::app::Form) {
         lines.push(Line::from(Span::styled(hint, Style::default().fg(MUTED))));
     }
     // Assez large pour la plus longue ligne (notes de la sauvegarde…).
-    let w = lines.iter().map(|l| l.width() as u16 + 4).max().unwrap_or(0);
+    let w = lines
+        .iter()
+        .map(|l| l.width() as u16 + 4)
+        .max()
+        .unwrap_or(0);
     let w = w.clamp(64, f.area().width.saturating_sub(4).max(64));
     let area = centered(f.area(), w, h);
     f.render_widget(Clear, area);
