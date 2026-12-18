@@ -28,7 +28,7 @@ avec tous les .deb du dossier donné.
   <sortie>               dossier du dépôt, vidé puis recréé
   <identifiant de clé>   clé GnuPG de signature (empreinte, id ou nom)
   [url]                  adresse publique du dépôt, pour la page d'accueil
-                         (par défaut https://zerbaib.github.io/RackLine)
+                         (par défaut https://zerbaib.fr/RackLine)
 EOF
 }
 
@@ -47,7 +47,7 @@ fi
 DEBS=$1
 SORTIE=$2
 CLE=$3
-URL=${4:-https://zerbaib.github.io/RackLine}
+URL=${4:-https://zerbaib.fr/RackLine}
 DISTRIB=stable
 COMPOSANT=main
 
