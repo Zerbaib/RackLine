@@ -178,6 +178,13 @@ fn draw_tree(f: &mut Frame, app: &App, area: Rect) {
             ])),
             Item::Host { host, depth } => ListItem::new(Line::from(vec![
                 Span::raw("  ".repeat(*depth)),
+                if app.marked.is_empty() {
+                    Span::raw("")
+                } else if app.marked.contains(&host.id) {
+                    Span::styled("☑ ", Style::default().fg(OK))
+                } else {
+                    Span::styled("☐ ", Style::default().fg(MUTED))
+                },
                 Span::styled(
                     "● ",
                     Style::default().fg(match app.metrics.get(&host.id) {
@@ -244,6 +251,8 @@ fn draw_tab(f: &mut Frame, app: &App, i: usize, area: Rect) {
         super::term::render(t.parser.screen(), inner, f.buffer_mut());
     } else if let Some(b) = &tab.files {
         super::files::render(b, inner, f.buffer_mut());
+    } else if let Some(b) = &tab.batch {
+        super::batch::render(b, inner, f.buffer_mut());
     }
 }
 
@@ -660,7 +669,7 @@ fn draw_bottom(f: &mut Frame, app: &App, area: Rect) {
             ),
             Span::styled(
                 format!(
-                    "│ {} hôte(s) │ {} session(s) │ ⌂ {} │ ↵ connecter  t onglet  f fichiers  / chercher  a ajouter  c catégorie  e éditer  L verrouiller  q quitter",
+                    "│ {} hôte(s) │ {} session(s) │ ⌂ {} │ ↵ connecter  t onglet  f fichiers  x commande  / chercher  a ajouter  c catégorie  e éditer  L verrouiller  q quitter",
                     app.tree
                         .roots
                         .iter()
@@ -832,7 +841,7 @@ fn draw_confirm(f: &mut Frame, q: &str) {
 }
 
 fn draw_help(f: &mut Frame) {
-    let area = centered(f.area(), 58, 23);
+    let area = centered(f.area(), 58, 25);
     f.render_widget(Clear, area);
     let keys = [
         ("↑/↓ j/k", "se déplacer"),
@@ -842,7 +851,9 @@ fn draw_help(f: &mut Frame) {
         ("Alt+S", "vue divisée : deux sessions côte à côte"),
         ("Alt+O", "vue divisée : passer à l'autre cadre"),
         ("Alt+1..9", "aller à l'onglet"),
-        ("espace", "replier / déplier une catégorie"),
+        ("espace", "cocher l'hôte / replier la catégorie"),
+        ("*", "cocher toute la catégorie"),
+        ("x", "commande groupée sur les machines cochées"),
         ("/", "chercher (nom, IP, type, notes)"),
         ("a", "ajouter un hôte"),
         ("c", "créer une catégorie"),
