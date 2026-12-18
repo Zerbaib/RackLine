@@ -3,7 +3,31 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
+use rackline_core::metrics::RemoteMetrics;
 use rackline_core::poste::{Monitor, Snapshot};
+use tokio::sync::mpsc;
+
+/// Âge maximal des métriques d'un hôte avant un nouveau relevé.
+pub const METRICS_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// État des métriques d'un hôte.
+#[derive(Debug, Clone)]
+pub enum HostMetrics {
+    Loading,
+    Ready(RemoteMetrics, Instant),
+    Failed(String, Instant),
+}
+
+impl HostMetrics {
+    fn stale(&self) -> bool {
+        match self {
+            Self::Loading => false,
+            Self::Ready(_, at) | Self::Failed(_, at) => at.elapsed() >= METRICS_TTL,
+        }
+    }
+}
+
+type MetricsResult = (Id, Result<RemoteMetrics, String>);
 
 use rackline_core::model::{Host, HostKind, Id, NewHost};
 use rackline_core::tree::{Row, Tree};
@@ -173,11 +197,16 @@ pub struct App {
     pub rx_history: VecDeque<u64>,
     /// Taille de la zone de terminal (colonnes, lignes).
     pub term_size: (u16, u16),
+    /// Métriques des hôtes, relevées en fond.
+    pub metrics: HashMap<Id, HostMetrics>,
+    metrics_tx: mpsc::UnboundedSender<MetricsResult>,
+    metrics_rx: mpsc::UnboundedReceiver<MetricsResult>,
 }
 
 impl App {
     pub async fn new(ws: Workspace) -> anyhow::Result<Self> {
         let tree = ws.tree().await?;
+        let (metrics_tx, metrics_rx) = mpsc::unbounded_channel();
         let mut app = Self {
             ws,
             tree,
@@ -191,6 +220,9 @@ impl App {
                 term: None,
             }],
             term_size: (80, 24),
+            metrics: HashMap::new(),
+            metrics_tx,
+            metrics_rx,
             active_tab: 0,
             status: "Prêt. ? pour l'aide.".into(),
             last_activity: Instant::now(),
@@ -230,6 +262,52 @@ impl App {
             }
             Err(e) => self.status = format!("{} : {e}", host.name),
         }
+    }
+
+    /// Lance un relevé des métriques de l'hôte sélectionné s'il n'en a
+    /// pas, ou s'il est trop vieux (`force` : dans tous les cas).
+    pub async fn request_metrics(&mut self, force: bool) {
+        let Some(host) = self.selected_host().cloned() else {
+            return;
+        };
+        let due = match self.metrics.get(&host.id) {
+            None => true,
+            Some(HostMetrics::Loading) => false,
+            Some(m) => force || m.stale(),
+        };
+        if !due {
+            return;
+        }
+        match self.ws.metrics_job(&host).await {
+            Ok(job) => {
+                self.metrics.insert(host.id, HostMetrics::Loading);
+                let tx = self.metrics_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send((host.id, job.await.map_err(|e| e.to_string())));
+                });
+            }
+            Err(e) => {
+                self.metrics
+                    .insert(host.id, HostMetrics::Failed(e.to_string(), Instant::now()));
+            }
+        }
+    }
+
+    /// Range les relevés terminés. Rend `true` s'il y en avait.
+    pub fn pump_metrics(&mut self) -> bool {
+        let mut any = false;
+        while let Ok((id, res)) = self.metrics_rx.try_recv() {
+            let now = Instant::now();
+            self.metrics.insert(
+                id,
+                match res {
+                    Ok(m) => HostMetrics::Ready(m, now),
+                    Err(e) => HostMetrics::Failed(e, now),
+                },
+            );
+            any = true;
+        }
+        any
     }
 
     /// Lit la sortie des sessions. Rend `true` si un écran a changé.

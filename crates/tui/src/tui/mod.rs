@@ -211,6 +211,8 @@ async fn run_app<B: Backend>(
         let area = ui::term_area(Rect::new(0, 0, size.width, size.height));
         app.resize_terms(area.width, area.height);
         app.pump_sessions();
+        app.pump_metrics();
+        app.request_metrics(false).await;
         terminal.draw(|f| ui::draw(f, app))?;
         let wait = if app.has_live_sessions() { 20 } else { 250 };
         match events.next(Duration::from_millis(wait))? {
@@ -411,6 +413,10 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
             }
         }
         KeyCode::Char('?') => app.mode = Mode::Help,
+        KeyCode::Char('m') => {
+            app.request_metrics(true).await;
+            app.status = "Relevé des métriques lancé.".into();
+        }
         KeyCode::Down | KeyCode::Char('j') => app.move_selection(1),
         KeyCode::Up | KeyCode::Char('k') => app.move_selection(-1),
         KeyCode::Home | KeyCode::Char('h') => app.selected = 0,
