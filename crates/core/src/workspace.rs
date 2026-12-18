@@ -236,6 +236,7 @@ impl Workspace {
                 state: RunState::Queued,
                 output: String::new(),
                 started: None,
+                clean: Default::default(),
                 duration: None,
             });
             let prepared = match self.ssh_target(h).await {
