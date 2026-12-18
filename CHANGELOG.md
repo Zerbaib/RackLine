@@ -134,4 +134,7 @@ Chaque ligne suit le format `X) partie - description;` :
 +) batch - relance des seuls échecs, enregistrement des sorties dans un fichier .log;
 +) tui - cases à cocher dans l'arbre (Espace, * pour une catégorie), touche x, onglet de résultats;
 +) gui - cases à cocher dans l'arbre, cadre « machines cochées », formulaire et onglet de résultats;
++) ci - workflow Release : à chaque tag vX.Y.Z, binaires Linux et Windows publiés avec leurs empreintes SHA256;
++) ci - vérification que le tag correspond aux versions de Cargo.toml et tauri.conf.json, note de version tirée du CHANGELOG;
+~) gui - paquets activés : deb, rpm, AppImage et installeur Windows (NSIS);
 ```
