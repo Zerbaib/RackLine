@@ -89,6 +89,26 @@ impl Workspace {
         self.tunnel.as_ref().map(Tunnel::status)
     }
 
+    /// Clé publique WireGuard de Rackline (à déclarer chez le pair), si
+    /// une clé privée est enregistrée.
+    pub fn wg_public_key(&self) -> Option<String> {
+        let private = self.config.wg_private_key(&self.keys.local).ok()?;
+        crate::tunnel::public_key(&private).ok()
+    }
+
+    /// Enregistre la clé privée WireGuard (chiffrée). `générer` crée une
+    /// nouvelle paire de clés.
+    pub fn set_wg_private_key(&mut self, value: &str) -> Result<()> {
+        let value = value.trim();
+        let private = if value == "générer" {
+            crate::tunnel::generate_keypair()?.0
+        } else {
+            crate::tunnel::parse_key(value)?;
+            zeroize::Zeroizing::new(value.to_owned())
+        };
+        self.config.set_wg_private_key(&self.keys.local, &private)
+    }
+
     /// Enregistre la configuration locale.
     pub fn save_config(&self) -> Result<()> {
         self.config.save(&self.config_path)
@@ -385,6 +405,20 @@ mod tests {
         assert_eq!(ws.tree().await.unwrap().uncategorized.len(), 3);
         ws.save_config().unwrap();
 
+        // Clé WireGuard : générée, puis importée ; une valeur invalide est
+        // refusée.
+        let mut ws = ws;
+        assert_eq!(ws.wg_public_key(), None);
+        ws.set_wg_private_key("générer").unwrap();
+        let pk = ws.wg_public_key().unwrap();
+        assert_eq!(crate::tunnel::parse_key(&pk).unwrap().len(), 32);
+        let (privee, publique) = crate::tunnel::generate_keypair().unwrap();
+        ws.set_wg_private_key(&format!(" {} ", privee.as_str()))
+            .unwrap();
+        assert_eq!(ws.wg_public_key().unwrap(), publique);
+        assert!(ws.set_wg_private_key("pas-une-cle").is_err());
+        assert_eq!(ws.wg_public_key().unwrap(), publique);
+
         // Tunnel activé sans clé privée : refusé.
         let mut c = Config::load(&path).unwrap();
         c.tunnel.enabled = true;
@@ -404,22 +438,10 @@ mod tests {
         };
         // Le pair relaie MariaDB (3306) et un serveur SSH (22).
         let peer = testing::wg_peer().await;
-        let mut c = Config::load(&path).unwrap();
-        let db_addr: SocketAddr = format!("{}:{}", c.database.host, c.database.port)
-            .parse()
-            .unwrap();
-        peer.tunnel.listen(3306, db_addr);
+        testing::route_db_through(&path, "maitre", &peer);
         let srv = testing::ssh_server().await;
         peer.tunnel
             .listen(22, SocketAddr::from((Ipv4Addr::LOCALHOST, srv.port)));
-        let local = c.unlock_local(b"maitre").unwrap();
-        c.tunnel = peer.client.clone();
-        c.set_wg_private_key(&local, &peer.client_private_key)
-            .unwrap();
-        c.database.host = testing::WG_PEER_IP.to_string();
-        c.database.port = 3306;
-        c.save(&path).unwrap();
-
         let ws = Workspace::open(&path, "maitre").await.unwrap();
         assert!(ws.tunnel_status().unwrap().up());
         let key = ws.key().clone();

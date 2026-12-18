@@ -373,6 +373,23 @@ pub async fn wg_peer() -> WgPeer {
     }
 }
 
+/// Fait passer la base d'une configuration de test par le pair WireGuard :
+/// le pair relaie MariaDB sur 10.66.0.1:3306 et le client est activé.
+pub fn route_db_through(path: &Path, master: &str, peer: &WgPeer) {
+    let mut c = Config::load(path).expect("config");
+    let db: std::net::SocketAddr = format!("{}:{}", c.database.host, c.database.port)
+        .parse()
+        .expect("adresse MariaDB");
+    peer.tunnel.listen(3306, db);
+    let local = c.unlock_local(master.as_bytes()).expect("coffre local");
+    c.tunnel = peer.client.clone();
+    c.set_wg_private_key(&local, &peer.client_private_key)
+        .expect("clé");
+    c.database.host = WG_PEER_IP.to_string();
+    c.database.port = 3306;
+    c.save(path).expect("config");
+}
+
 /// Serveur TCP d'écho sur 127.0.0.1 (ferme quand le client ferme).
 pub async fn echo_server() -> std::net::SocketAddr {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

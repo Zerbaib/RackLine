@@ -48,6 +48,28 @@ fn config(endpoint: &str, key: &str) -> TunnelConfig {
     }
 }
 
+#[test]
+fn verification() {
+    let (_, publique) = generate_keypair().unwrap();
+    assert!(check(&config("vpn.example.net:51820", &publique)).is_ok());
+    for c in [
+        config("vpn.example.net", &publique),
+        config(":51820", &publique),
+        config("vpn:99999", &publique),
+        config("vpn:51820", "nope"),
+        TunnelConfig {
+            address: "x".into(),
+            ..config("vpn:51820", &publique)
+        },
+        TunnelConfig {
+            allowed_ips: "x".into(),
+            ..config("vpn:51820", &publique)
+        },
+    ] {
+        assert!(check(&c).is_err(), "{c:?}");
+    }
+}
+
 #[tokio::test]
 async fn reglages() {
     let (privee, publique) = generate_keypair().unwrap();
