@@ -218,7 +218,7 @@ fn draw_tab(f: &mut Frame, app: &App, i: usize, area: Rect) {
     let active = i == app.active_tab;
     let mark = if app.split && active { "● " } else { "" };
     let hint = if app.split {
-        "Alt+O autre cadre · Alt+S vue simple"
+        "Alt+O autre cadre"
     } else {
         "Alt+1 arbre · Alt+X fermer"
     };
