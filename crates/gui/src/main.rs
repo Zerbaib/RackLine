@@ -24,6 +24,16 @@ async fn status(s: State<'_, GuiState>) -> R<api::Status> {
 }
 
 #[tauri::command]
+async fn link(s: State<'_, GuiState>) -> R<api::LinkView> {
+    s.link().await.map_err(e)
+}
+
+#[tauri::command]
+async fn link_retry(s: State<'_, GuiState>) -> R<api::LinkView> {
+    s.link_retry().await.map_err(e)
+}
+
+#[tauri::command]
 async fn poste(s: State<'_, GuiState>) -> R<rackline_core::poste::Snapshot> {
     s.poste().await.map_err(e)
 }
@@ -354,6 +364,8 @@ fn main() {
     tauri::Builder::default()
         .manage(GuiState::new(path))
         .invoke_handler(tauri::generate_handler![
+            link,
+            link_retry,
             backup_info,
             backup_export,
             backup_inspect,

@@ -147,7 +147,7 @@ fn event_style(kind: EventKind) -> (&'static str, Color) {
 /// Alerte de la liaison, en bas à droite, quelques secondes.
 fn draw_toast(f: &mut Frame, app: &App, right: Rect) {
     let Some((e, at)) = &app.toast else { return };
-    if at.elapsed() >= super::app::TOAST || right.width < 20 || right.height < 6 {
+    if at.elapsed() >= super::app::TOAST || right.width < 20 || right.height < 7 {
         return;
     }
     let (icon, color) = event_style(e.kind);
@@ -159,9 +159,9 @@ fn draw_toast(f: &mut Frame, app: &App, right: Rect) {
     let w = 60.min(right.width - 2);
     let area = Rect {
         x: right.x + right.width - w - 1,
-        y: right.y + right.height - 5,
+        y: right.y + right.height - 6,
         width: w,
-        height: 4,
+        height: 5,
     };
     f.render_widget(Clear, area);
     f.render_widget(
