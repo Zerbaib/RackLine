@@ -36,6 +36,38 @@ pub struct GuiState {
     sftp: std::sync::Mutex<HashMap<u32, Arc<Sftp>>>,
     /// Dossier local des téléchargements SFTP.
     pub download_dir: std::sync::Mutex<PathBuf>,
+    /// Commandes groupées en cours ou terminées (par onglet).
+    batches: std::sync::Mutex<HashMap<u32, rackline_core::batch::Batch>>,
+}
+
+/// Une machine d'une commande groupée, pour la page.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BatchHostView {
+    pub id: Id,
+    pub name: String,
+    /// queued, running, ok, failed ou unreachable.
+    pub state: &'static str,
+    pub code: Option<u32>,
+    pub duration: Option<String>,
+    pub last_line: String,
+    /// Sortie complète, seulement pour la machine demandée.
+    pub output: Option<String>,
+}
+
+/// État d'une commande groupée, pour la page.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BatchView {
+    pub command: String,
+    pub parallel: usize,
+    pub timeout: String,
+    pub elapsed: String,
+    pub ok: usize,
+    pub failed: usize,
+    pub unreachable: usize,
+    pub running: usize,
+    pub queued: usize,
+    pub finished: bool,
+    pub hosts: Vec<BatchHostView>,
 }
 
 /// Session SFTP ouverte.
@@ -171,6 +203,7 @@ impl GuiState {
             sessions: Default::default(),
             next_session: AtomicU32::new(1),
             sftp: Default::default(),
+            batches: Default::default(),
             download_dir: std::sync::Mutex::new(
                 dirs::download_dir()
                     .filter(|d| d.is_dir())
@@ -435,6 +468,135 @@ impl GuiState {
         if let Some(s) = s.and_then(|s| Arc::try_unwrap(s).ok()) {
             s.close().await;
         }
+    }
+
+    // ---------- Commandes groupées ----------
+
+    fn lock_batches(&self) -> std::sync::MutexGuard<'_, HashMap<u32, rackline_core::batch::Batch>> {
+        self.batches.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Vrai si la commande peut modifier les machines (confirmation).
+    pub fn batch_needs_confirmation(&self, command: &str) -> bool {
+        rackline_core::batch::needs_confirmation(command)
+    }
+
+    /// Lance `command` sur les hôtes `host_ids` ; rend l'id de la commande.
+    pub async fn batch_start(
+        &self,
+        host_ids: &[Id],
+        command: &str,
+        parallel: usize,
+        timeout_secs: u64,
+    ) -> Result<u32> {
+        let command = command.trim();
+        if command.is_empty() {
+            return Err(Error::Invalid("commande vide".into()));
+        }
+        if host_ids.is_empty() {
+            return Err(Error::Invalid("aucune machine cochée".into()));
+        }
+        let batch = self
+            .with_ws(async |ws| {
+                let all = ws.db.hosts().await?;
+                let hosts: Vec<Host> = all
+                    .into_iter()
+                    .filter(|h| host_ids.contains(&h.id))
+                    .collect();
+                Ok(ws
+                    .run_batch(&hosts, command, parallel, Duration::from_secs(timeout_secs))
+                    .await)
+            })
+            .await?;
+        let id = self.next_session.fetch_add(1, Ordering::Relaxed);
+        self.lock_batches().insert(id, batch);
+        Ok(id)
+    }
+
+    /// État de la commande ; la sortie complète de `selected` est jointe.
+    pub fn batch_state(&self, id: u32, selected: Option<Id>) -> Result<BatchView> {
+        use rackline_core::batch::{RunState, fmt_duration, fmt_timeout};
+        let mut map = self.lock_batches();
+        let b = map
+            .get_mut(&id)
+            .ok_or_else(|| Error::NotFound(format!("commande groupée {id}")))?;
+        b.pump();
+        let s = b.summary();
+        Ok(BatchView {
+            command: b.command.clone(),
+            parallel: b.parallel,
+            timeout: fmt_timeout(b.timeout.as_secs()),
+            elapsed: fmt_duration(b.started.elapsed()),
+            ok: s.ok,
+            failed: s.failed,
+            unreachable: s.unreachable,
+            running: s.running,
+            queued: s.queued,
+            finished: b.finished(),
+            hosts: b
+                .hosts
+                .iter()
+                .map(|h| BatchHostView {
+                    id: h.id,
+                    name: h.name.clone(),
+                    state: match &h.state {
+                        RunState::Queued => "queued",
+                        RunState::Running => "running",
+                        RunState::Done(Some(0)) => "ok",
+                        RunState::Done(_) => "failed",
+                        RunState::Failed(_) => "unreachable",
+                    },
+                    code: match h.state {
+                        RunState::Done(c) => c,
+                        _ => None,
+                    },
+                    duration: h.elapsed().map(fmt_duration),
+                    last_line: h.last_line(),
+                    output: (Some(h.id) == selected).then(|| h.output.clone()),
+                })
+                .collect(),
+        })
+    }
+
+    /// Relance la commande sur les échecs ; rend l'id de la nouvelle.
+    pub async fn batch_rerun(&self, id: u32) -> Result<u32> {
+        let (ids, command, parallel, timeout) = {
+            let map = self.lock_batches();
+            let b = map
+                .get(&id)
+                .ok_or_else(|| Error::NotFound(format!("commande groupée {id}")))?;
+            (b.failed_ids(), b.command.clone(), b.parallel, b.timeout)
+        };
+        if ids.is_empty() {
+            return Err(Error::Invalid("aucun échec à relancer".into()));
+        }
+        self.batch_start(&ids, &command, parallel, timeout.as_secs())
+            .await
+    }
+
+    /// Enregistre toutes les sorties dans le dossier des téléchargements.
+    pub fn batch_save(&self, id: u32) -> Result<String> {
+        let report = self
+            .lock_batches()
+            .get(&id)
+            .map(|b| b.report())
+            .ok_or_else(|| Error::NotFound(format!("commande groupée {id}")))?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let path = self
+            .download_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .join(format!("rackline-commande-{stamp}.log"));
+        std::fs::write(&path, report)?;
+        Ok(path.display().to_string())
+    }
+
+    /// Ferme l'onglet : arrête ce qui tourne encore.
+    pub fn batch_close(&self, id: u32) {
+        self.lock_batches().remove(&id);
     }
 
     pub fn ssh_count(&self) -> usize {
