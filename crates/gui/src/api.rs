@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use rackline_core::config::Config;
+use rackline_core::metrics::RemoteMetrics;
 use rackline_core::model::{Host, HostKind, Id, NewHost};
 use rackline_core::poste::{Monitor, Snapshot};
 use rackline_core::ssh::{ShellEvent, ShellWriter};
@@ -320,6 +321,18 @@ impl GuiState {
 
     pub fn ssh_count(&self) -> usize {
         self.lock_sessions().len()
+    }
+
+    /// Métriques d'un hôte, lues par SSH. L'espace de travail n'est tenu
+    /// que le temps de préparer la connexion.
+    pub async fn host_metrics(&self, host_id: Id) -> Result<RemoteMetrics> {
+        let job = self
+            .with_ws(async |ws| {
+                let host = ws.db.host(host_id).await?;
+                ws.metrics_job(&host).await
+            })
+            .await?;
+        job.await
     }
 
     /// Oublie les empreintes d'un hôte (réinstallation).
