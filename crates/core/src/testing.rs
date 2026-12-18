@@ -143,13 +143,31 @@ NAME=\"Debian GNU/Linux\"
 6.8.12-5-pve
 #uptime
 1051200.42 3921000.10
+#cpus
+16
+#load
+2.15 1.80 1.42 3/812 40211
+#netdev
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 5000000   100    0    0    0     0          0         0  5000000   100    0    0    0     0       0          0
+  eno1: 1000000000 900000 0 0 0 0 0 0 400000000 500000 0 0 0 0 0 0
+ vmbr0: 990000000 800000 0 0 0 0 0 0 390000000 400000 0 0 0 0 0 0
 #stat
 cpu  1000 0 500 8000 500 0 0 0 0 0
 cpu  1100 0 550 8300 550 0 0 0 0 0
+#netdev2
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 6000000   110    0    0    0     0          0         0  6000000   110    0    0    0     0       0          0
+  eno1: 1002097152 901000 0 0 0 0 0 0 400524288 500500 0 0 0 0 0 0
+ vmbr0: 991000000 800500 0 0 0 0 0 0 391000000 400500 0 0 0 0 0 0
 #mem
 MemTotal:       32768000 kB
 MemFree:         1000000 kB
 MemAvailable:   19660800 kB
+SwapTotal:       4194304 kB
+SwapFree:        3145728 kB
 #df
 Filesystem     1024-blocks      Used Available Capacity Mounted on
 /dev/mapper/pve-root 98304000 49152000 49152000      50% /
