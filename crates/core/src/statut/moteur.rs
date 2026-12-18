@@ -246,20 +246,28 @@ impl Engine {
     }
 
     /// Range les résultats d'un tour : bilans du jour, incidents, purge
-    /// de l'historique (une fois par heure).
-    pub async fn record(&mut self, db: &Db, results: &[(String, Outcome)], now: i64) -> Result<()> {
+    /// de l'historique (une fois par heure). Rend les changements d'état,
+    /// avec le nom public du service.
+    pub async fn record(
+        &mut self,
+        db: &Db,
+        results: &[(String, Outcome)],
+        now: i64,
+    ) -> Result<Vec<(String, Transition)>> {
+        let mut changes = Vec::new();
         for (key, o) in results {
             db.record_check(key, day_of(now), o.ok, o.latency_ms)
                 .await?;
-            match self.apply(key, o, now) {
+            let name = self
+                .services
+                .iter()
+                .find(|s| &s.key == key)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+            let change = self.apply(key, o, now);
+            match &change {
                 Some(Transition::Down { since, reason }) => {
-                    let name = self
-                        .services
-                        .iter()
-                        .find(|s| &s.key == key)
-                        .map(|s| s.name.clone())
-                        .unwrap_or_default();
-                    let id = db.open_incident(key, &name, since, &reason).await?;
+                    let id = db.open_incident(key, &name, *since, reason).await?;
                     if let Some(l) = self.live.get_mut(key) {
                         l.incident = Some(id);
                     }
@@ -271,6 +279,9 @@ impl Engine {
                 }
                 None => {}
             }
+            if let Some(c) = change {
+                changes.push((name, c));
+            }
         }
         if now - self.last_purge >= 3600 {
             let days = self.settings.history_days.max(1) as i64;
@@ -278,11 +289,11 @@ impl Engine {
                 .await?;
             self.last_purge = now;
         }
-        Ok(())
+        Ok(changes)
     }
 
     /// Un tour complet : vérifications puis enregistrement.
-    pub async fn round(&mut self, db: &Db, now: i64) -> Result<()> {
+    pub async fn round(&mut self, db: &Db, now: i64) -> Result<Vec<(String, Transition)>> {
         let results = self.check_all().await;
         self.record(db, &results, now).await
     }

@@ -467,7 +467,8 @@ async fn engine_with_database() {
     // pve2 revient : son incident est refermé.
     db.update_host(b.id, &mk("pve2", up_port)).await.unwrap();
     e.load(&ws).await.unwrap();
-    e.round(&db, now + 120).await.unwrap();
+    let changes = e.round(&db, now + 120).await.unwrap();
+    assert!(changes.contains(&("Proxmox 2".to_string(), Transition::Up)));
     let incidents = db.incidents(0, 10).await.unwrap();
     let k = incidents.iter().find(|i| i.id == kept).unwrap();
     assert_eq!(k.ended_at, Some(now + 120));
