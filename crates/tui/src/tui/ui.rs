@@ -65,15 +65,35 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 }
 
+/// Âge de la dernière poignée de main WireGuard.
+pub(crate) fn handshake_text(d: Option<std::time::Duration>) -> String {
+    match d.map(|d| d.as_secs()) {
+        None => "jamais".into(),
+        Some(s) if s < 60 => format!("poignée il y a {s} s"),
+        Some(s) => format!("poignée il y a {} min", s / 60),
+    }
+}
+
 fn draw_top(f: &mut Frame, app: &App, area: Rect) {
     let c = &app.ws.config;
-    let tunnel = if c.tunnel.enabled {
-        Span::styled(
-            format!("● wg {} ", c.tunnel.address),
+    let tunnel = match app.ws.tunnel_status() {
+        Some(st) if st.up() => Span::styled(
+            format!(
+                "● wg {} · {} ",
+                c.tunnel.address,
+                handshake_text(st.handshake)
+            ),
             Style::default().fg(OK),
-        )
-    } else {
-        Span::styled("○ tunnel désactivé ", Style::default().fg(MUTED))
+        ),
+        Some(_) => Span::styled(
+            format!("◌ wg {} · sans poignée de main ", c.tunnel.address),
+            Style::default().fg(WARN),
+        ),
+        None if c.tunnel.enabled => Span::styled(
+            "◌ tunnel activé au prochain déverrouillage ",
+            Style::default().fg(WARN),
+        ),
+        None => Span::styled("○ direct (tunnel désactivé) ", Style::default().fg(MUTED)),
     };
     let line = Line::from(vec![
         Span::styled(
@@ -690,7 +710,11 @@ fn draw_vault(f: &mut Frame, app: &App, selected: usize) {
 }
 
 fn draw_form(f: &mut Frame, form: &super::app::Form) {
-    let h = form.fields.len() as u16 + 6;
+    let note_lines = form
+        .note
+        .as_ref()
+        .map_or(0, |n| n.lines().count() as u16 + 1);
+    let h = form.fields.len() as u16 + 6 + note_lines;
     let area = centered(f.area(), 64, h);
     f.render_widget(Clear, area);
     let mut lines = Vec::new();
@@ -727,6 +751,15 @@ fn draw_form(f: &mut Frame, form: &super::app::Form) {
                 },
             ),
         ]));
+    }
+    if let Some(note) = &form.note {
+        lines.push(Line::raw(""));
+        for l in note.lines() {
+            lines.push(Line::from(Span::styled(
+                l.to_owned(),
+                Style::default().fg(OK),
+            )));
+        }
     }
     lines.push(Line::raw(""));
     if let Some(e) = &form.error {

@@ -19,7 +19,7 @@
 | Ce poste : métriques de la machine qui fait tourner Rackline (Linux, Windows) | ✅ |
 | Client SSH intégré, onglets, vérification des empreintes | ✅ |
 | Métriques sans agent (Linux, Proxmox, RouterOS) | ✅ |
-| Tunnel WireGuard intégré (optionnel) | ⏳ |
+| Tunnel WireGuard intégré, optionnel (sans root ni interface réseau) | ✅ |
 
 Hôtes pris en charge : Linux (Debian, Ubuntu, AlmaLinux…), Proxmox, MikroTik RouterOS, Cisco IOS, SwOS.
 
@@ -29,7 +29,7 @@ Workspace Cargo en Rust :
 
 | Crate | Rôle |
 |---|---|
-| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, arborescence, espace de travail, métriques de ce poste, (tunnel, SSH, métriques à venir) |
+| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, arborescence, espace de travail, métriques de ce poste, client SSH, métriques des hôtes, tunnel WireGuard |
 | `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal |
 | `crates/gui` (`rackline-gui`) | Binaire `rackline-gui` : l'interface graphique (Tauri 2, xterm.js) |
 
@@ -159,6 +159,30 @@ Sous Linux, la compilation demande WebKitGTK :
 
 ```sh
 sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libsoup-3.0-dev
+```
+
+## Tunnel WireGuard
+
+Le tunnel est **optionnel et désactivé par défaut** : quand Rackline tourne sur le même réseau que MariaDB et les hôtes, tout se fait en direct. On l'active quand Rackline tourne ailleurs (portable en déplacement, autre site).
+
+Il est monté entièrement en espace utilisateur, **sans droits root ni interface réseau** : boringtun chiffre les paquets WireGuard (UDP vers le pair), une pile TCP/IP virtuelle (smoltcp) tourne à l'intérieur du tunnel, et chaque destination est exposée sur un port local `127.0.0.1` que sqlx et le client SSH utilisent comme un serveur ordinaire.
+
+- **Ce qui passe par le tunnel :** MariaDB, les sessions SSH et les métriques des hôtes, dès que leur adresse IPv4 est dans `AllowedIPs`. Les autres adresses restent en direct.
+- **Réglages :** touche `S` dans la TUI, ⚙ dans la GUI. Adresse dans le tunnel, clé publique et endpoint du pair, AllowedIPs, keepalive.
+- **Clé privée :** collez-la en base64, ou tapez `générer` pour créer une nouvelle paire. Elle est chiffrée dans le fichier local, et la clé publique à déclarer chez le pair s'affiche dans les réglages.
+- **Quand il s'applique :** au prochain déverrouillage. Le verrouillage libère le tunnel, mais les sessions SSH ouvertes à travers lui continuent.
+- **État :** la barre du haut affiche `● wg 10.66.0.2 · poignée il y a 12 s` quand le tunnel est actif, `◌ … sans poignée de main` si le pair ne répond pas, et `○ direct` quand il est désactivé.
+
+![TUI : session SSH à travers le tunnel](docs/captures/tui-tunnel.png)
+
+![GUI : session et métriques à travers le tunnel](docs/captures/gui-tunnel.png)
+
+Côté pair (serveur WireGuard du site), il suffit de déclarer Rackline comme un client ordinaire :
+
+```ini
+[Peer]
+PublicKey = <clé publique affichée dans les réglages>
+AllowedIPs = 10.66.0.2/32
 ```
 
 ## Configuration locale

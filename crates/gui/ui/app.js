@@ -78,15 +78,28 @@ function showLock() {
   setTimeout(() => $("unlock-password").focus(), 50);
 }
 
+// Pastille du tunnel : direct, en attente, ou actif avec l'âge de la
+// dernière poignée de main.
+function tunnelText(s) {
+  if (!s.tunnel_enabled) return { text: "direct (tunnel désactivé)", dot: "", title: "Connexion directe à MariaDB et aux hôtes" };
+  if (!s.tunnel_mounted) return { text: `wg ${s.tunnel_address} · au déverrouillage`, dot: " warn", title: "Le tunnel sera monté au prochain déverrouillage" };
+  if (!s.tunnel_up) return { text: `wg ${s.tunnel_address} · sans poignée de main`, dot: " warn", title: "Le pair WireGuard ne répond pas" };
+  const h = s.tunnel_handshake;
+  const age = h < 60 ? `${h} s` : `${Math.floor(h / 60)} min`;
+  return { text: `wg ${s.tunnel_address} · poignée il y a ${age}`, dot: " ok", title: "Tunnel WireGuard actif" };
+}
+
 async function refreshStatus() {
   const s = await invoke("status");
   state.status = s;
   $("setup-screen").hidden = s.configured;
   if (s.configured && !s.unlocked) showLock();
-  $("tunnel-text").textContent = s.tunnel_enabled ? `wg0 ${s.tunnel_address}` : "tunnel désactivé";
-  $("tunnel-pill").querySelector(".dot").className = "dot" + (s.tunnel_enabled ? " ok" : "");
+  const t = tunnelText(s);
+  $("tunnel-text").textContent = t.text;
+  $("tunnel-pill").title = t.title;
+  $("tunnel-pill").querySelector(".dot").className = "dot" + t.dot;
   $("db-text").textContent = `MariaDB ${s.database}`;
-  $("sb-tunnel").textContent = `tunnel : ${s.tunnel_enabled ? "activé" : "désactivé"}`;
+  $("sb-tunnel").textContent = `tunnel : ${s.tunnel_up ? "actif" : s.tunnel_enabled ? "activé" : "direct"}`;
   $("sb-hosts").textContent = `${s.hosts} hôte${s.hosts > 1 ? "s" : ""}`;
   return s;
 }
@@ -524,14 +537,15 @@ async function settingsModal() {
       <label class="span2">Clé publique du pair<input name="peer_public_key" value="${esc(s.peer_public_key)}"></label>
       <label>Réseaux (AllowedIPs)<input name="allowed_ips" value="${esc(s.allowed_ips)}"></label>
       <label>Keepalive (s)<input name="keepalive" type="number" value="${s.keepalive}"></label>
-      <label class="span2">Clé privée WireGuard ${s.has_private_key ? "(enregistrée, laisser vide pour la garder)" : ""}<input name="private_key" type="password"></label>
+      <label class="span2">Clé privée WireGuard ${s.has_private_key ? "(enregistrée, laisser vide pour la garder)" : ""}<input name="private_key" type="password" placeholder="base64, ou « générer » pour une nouvelle paire"></label>
+      ${s.public_key ? `<label class="span2">Clé publique de Rackline (à déclarer chez le pair)<input readonly value="${esc(s.public_key)}" onclick="this.select()"></label>` : ""}
       <label class="span2">Verrouillage après inactivité (minutes, 0 = jamais)<input name="lock" type="number" value="${s.lock_after_minutes}"></label>
     </form>`, async (f) => {
     await call("save_settings", { settings: {
       tunnel_enabled: f.get("tunnel_enabled") === "on", tunnel_address: f.get("tunnel_address"),
       peer_public_key: f.get("peer_public_key"), endpoint: f.get("endpoint"), allowed_ips: f.get("allowed_ips"),
       keepalive: Number(f.get("keepalive")), private_key: f.get("private_key"), has_private_key: s.has_private_key,
-      lock_after_minutes: Number(f.get("lock")),
+      public_key: "", lock_after_minutes: Number(f.get("lock")),
     } });
     await refreshStatus();
     message("Réglages enregistrés (le tunnel s'applique au prochain déverrouillage).");
