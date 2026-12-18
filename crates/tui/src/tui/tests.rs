@@ -1239,3 +1239,56 @@ async fn importer_des_hotes() {
     assert_eq!(parent.name, "Sites");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn vue_divisee() {
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    ssh_host(&mut app, &srv).await;
+    // Sans deux sessions, Alt+O ne fait rien.
+    press(&mut app, &[alt('s'), alt('o')]).await;
+    assert!(app.split && app.active_tab == 0);
+    assert_eq!(app.partner_tab(), None);
+    press(&mut app, &[alt('s')]).await;
+    status_has(&app, "Vue simple");
+
+    app.resize_terms(100, 30);
+    assert_eq!(app.term_size, (100, 30));
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    screen_shows(&mut app, "bienvenue").await;
+    press(&mut app, &[alt('1'), k(KeyCode::Char('t'))]).await;
+    screen_shows(&mut app, "bienvenue").await;
+    assert_eq!((app.tabs.len(), app.active_tab), (3, 2));
+
+    // Alt+S depuis un shell : deux cadres, terminaux à mi-largeur.
+    press(&mut app, &[alt('s')]).await;
+    status_has(&app, "Vue divisée");
+    app.resize_terms(100, 30);
+    assert_eq!(app.term_size, (49, 30));
+    assert_eq!(app.partner_tab(), Some(1));
+    let screen = draw(&app);
+    assert!(screen.contains("● srv-test"), "{screen}");
+    assert!(screen.contains("Alt+O autre cadre"), "{screen}");
+    assert_eq!(screen.matches("srv-test —").count(), 2, "{screen}");
+
+    // Alt+O : le focus passe à l'autre cadre, et les touches y vont.
+    press(&mut app, &[alt('o')]).await;
+    assert_eq!(app.active_tab, 1);
+    assert_eq!(app.partner_tab(), Some(2));
+    typ(&mut app, "gauche").await;
+    screen_shows(&mut app, "gauche").await;
+    press(&mut app, &[alt('o')]).await;
+    assert_eq!(app.active_tab, 2);
+
+    // Un onglet SFTP peut aussi être en vis-à-vis.
+    if testing::sftp_server_bin().is_some() {
+        press(&mut app, &[alt('1'), k(KeyCode::Char('f'))]).await;
+        assert_eq!(app.active_tab, 3);
+        assert_eq!(app.partner_tab(), Some(1));
+        assert!(draw(&app).contains("⇅ srv-test"));
+    }
+    press(&mut app, &[alt('s')]).await;
+    app.resize_terms(100, 30);
+    assert_eq!(app.term_size, (100, 30));
+    assert_eq!(app.partner_tab(), None);
+}
