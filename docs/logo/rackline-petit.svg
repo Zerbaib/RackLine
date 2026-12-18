@@ -3,9 +3,10 @@
   <path d="M108 92 V420" stroke="#5ec8e6" stroke-width="44" stroke-linecap="round"/>
   <path d="M108 150 H200 M108 256 H200 M108 362 H200" stroke="#5ec8e6" stroke-width="36"/>
   <rect x="196" y="108" width="232" height="84" rx="20" fill="#1f3346" stroke="#5ec8e6" stroke-width="24"/>
-  <rect x="196" y="214" width="232" height="84" rx="20" fill="#1f3346" stroke="#5ec8e6" stroke-width="24"/>
+  <rect x="196" y="214" width="232" height="84" rx="20" fill="#5ec8e6" stroke="#5ec8e6" stroke-width="24"/>
   <rect x="196" y="320" width="232" height="84" rx="20" fill="#1f3346" stroke="#5ec8e6" stroke-width="24"/>
   <circle cx="378" cy="150" r="20" fill="#6ed278"/>
-  <circle cx="378" cy="256" r="20" fill="#6ed278"/>
+  <path d="M232 232 l26 24 -26 24" fill="none" stroke="#12161c" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="276" y="270" width="48" height="18" rx="8" fill="#12161c"/>
   <circle cx="378" cy="362" r="20" fill="#ebb950"/>
 </svg>
