@@ -497,7 +497,13 @@ async fn settings_tunnel_and_lock() {
         matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("keepalive"))
     );
     press(&mut app, &[k(KeyCode::Backspace), k(KeyCode::Tab)]).await;
-    typ(&mut app, "cle-privee-wg").await;
+    typ(&mut app, "pas-une-cle").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(
+        matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("clé WireGuard"))
+    );
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, "générer").await;
     press(&mut app, &[k(KeyCode::Tab), ctrl('u')]).await;
     typ(&mut app, "z").await;
     press(&mut app, &[k(KeyCode::Enter)]).await;
@@ -506,16 +512,36 @@ async fn settings_tunnel_and_lock() {
     );
     press(&mut app, &[k(KeyCode::Backspace)]).await;
     typ(&mut app, "5").await;
+    // Clé générée, mais adresse, clé du pair et endpoint manquent.
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("invalide")));
+    let (_, pair) = rackline_core::tunnel::generate_keypair().unwrap();
+    // Remonte au champ « Adresse » (7 → 1).
+    for _ in 0..6 {
+        press(&mut app, &[k(KeyCode::BackTab)]).await;
+    }
+    typ(&mut app, "10.66.0.2/32").await;
+    press(&mut app, &[k(KeyCode::Tab)]).await;
+    typ(&mut app, &pair).await;
+    press(&mut app, &[k(KeyCode::Tab)]).await;
+    typ(&mut app, "vpn.example.net:51820").await;
     press(&mut app, &[k(KeyCode::Enter)]).await;
     assert!(matches!(app.mode, Mode::Normal), "{:?}", app.mode);
     let c = Config::load(&app.ws.config_path).unwrap();
     assert!(c.tunnel.enabled);
+    assert_eq!(c.tunnel.endpoint, "vpn.example.net:51820");
     assert_eq!(c.vault.lock_after_minutes, 5);
-    assert_eq!(
-        c.wg_private_key(app.ws.local_key()).unwrap().as_str(),
-        "cle-privee-wg"
+    let pk = app.ws.wg_public_key().unwrap();
+    assert!(app.status.contains(&pk), "{}", app.status);
+    // Le tunnel sera monté au prochain déverrouillage.
+    assert!(draw(&app).contains("prochain déverrouillage"));
+    press(&mut app, &[k(KeyCode::Char('S'))]).await;
+    let screen = draw(&app);
+    assert!(
+        screen.contains("Clé publique") && screen.contains(&pk),
+        "{screen}"
     );
-    assert!(draw(&app).contains("wg"));
+    press(&mut app, &[k(KeyCode::Esc)]).await;
 }
 
 #[tokio::test]
@@ -954,4 +980,33 @@ async fn metriques_d_un_hote() {
         .unwrap();
     app.request_metrics(false).await;
     assert!(draw(&app).contains("Relevé impossible"));
+}
+
+#[tokio::test]
+async fn tunnel_dans_la_barre() {
+    let Some(path) = config().await else { return };
+    let peer = testing::wg_peer().await;
+    testing::route_db_through(&path, MASTER, &peer);
+    let ws = Workspace::open(&path, MASTER).await.unwrap();
+    let app = App::new(ws).await.unwrap();
+    let screen = draw(&app);
+    assert!(
+        screen.contains("● wg 10.66.0.2/32 · poignée il y a"),
+        "{screen}"
+    );
+    assert!(screen.contains("MariaDB"));
+}
+
+#[test]
+fn age_de_la_poignee() {
+    use std::time::Duration;
+    assert_eq!(ui::handshake_text(None), "jamais");
+    assert_eq!(
+        ui::handshake_text(Some(Duration::from_secs(5))),
+        "poignée il y a 5 s"
+    );
+    assert_eq!(
+        ui::handshake_text(Some(Duration::from_secs(150))),
+        "poignée il y a 2 min"
+    );
 }

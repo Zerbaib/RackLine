@@ -120,6 +120,8 @@ pub struct Form {
     pub fields: Vec<Field>,
     pub focus: usize,
     pub error: Option<String>,
+    /// Ligne d'information sous les champs.
+    pub note: Option<String>,
 }
 
 /// Mode courant de l'interface.
@@ -555,6 +557,10 @@ impl App {
             ],
             focus: 0,
             error: None,
+            note: self
+                .ws
+                .wg_public_key()
+                .map(|pk| format!("Clé publique (à déclarer chez le pair) :\n{pk}")),
         }
     }
 
@@ -660,6 +666,7 @@ impl App {
             ],
             focus: 0,
             error: None,
+            note: None,
         }
     }
 
@@ -793,7 +800,11 @@ impl App {
                     .parse()
                     .map_err(|_| "délai de verrouillage invalide".to_owned())?;
                 let keepalive: u16 = v(5).parse().map_err(|_| "keepalive invalide".to_owned())?;
-                let local = self.ws.local_key().clone();
+                if !form.fields[6].value.trim().is_empty() {
+                    self.ws
+                        .set_wg_private_key(&form.fields[6].value)
+                        .map_err(|e| e.to_string())?;
+                }
                 let c = &mut self.ws.config;
                 c.tunnel.enabled = v(0) == "activé";
                 c.tunnel.address = v(1);
@@ -801,19 +812,23 @@ impl App {
                 c.tunnel.endpoint = v(3);
                 c.tunnel.allowed_ips = v(4);
                 c.tunnel.keepalive = keepalive;
-                if !form.fields[6].value.is_empty() {
-                    c.set_wg_private_key(&local, form.fields[6].value.trim())
-                        .map_err(|e| e.to_string())?;
-                }
                 c.vault.lock_after_minutes = lock;
-                if c.tunnel.enabled && c.tunnel.private_key.is_none() {
-                    return Err("tunnel activé sans clé privée WireGuard".into());
+                if c.tunnel.enabled {
+                    if c.tunnel.private_key.is_none() {
+                        return Err("tunnel activé sans clé privée WireGuard".into());
+                    }
+                    rackline_core::tunnel::check(&c.tunnel).map_err(|e| e.to_string())?;
                 }
                 self.ws.save_config().map_err(|e| e.to_string())?;
-                Ok(
-                    "Réglages enregistrés (le tunnel s'applique au prochain déverrouillage)."
-                        .into(),
-                )
+                Ok(match self.ws.wg_public_key() {
+                    Some(pk) => format!(
+                        "Réglages enregistrés. Clé publique WireGuard : {pk} (tunnel appliqué au prochain déverrouillage)."
+                    ),
+                    None => {
+                        "Réglages enregistrés (le tunnel s'applique au prochain déverrouillage)."
+                            .into()
+                    }
+                })
             }
         }
     }

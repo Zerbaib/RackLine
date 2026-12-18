@@ -151,6 +151,7 @@ async fn setup_screen<B: Backend>(
         ],
         focus: 0,
         error: None,
+        note: None,
     };
     loop {
         terminal.draw(|f| ui::draw_setup(f, &form))?;
@@ -453,6 +454,7 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
                 ],
                 focus: 0,
                 error: None,
+                note: None,
             });
         }
         KeyCode::Char('r') => {
@@ -477,6 +479,7 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
                     ],
                     focus: 0,
                     error: None,
+                    note: None,
                 });
             }
         }
@@ -522,6 +525,7 @@ fn credential_form() -> Form {
         ],
         focus: 0,
         error: None,
+        note: None,
     }
 }
 
@@ -536,6 +540,7 @@ fn key_form() -> Form {
         ],
         focus: 0,
         error: None,
+        note: None,
     }
 }
 

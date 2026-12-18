@@ -5,15 +5,18 @@
 //! 1. le mot de passe maître ouvre le coffre local (mot de passe MariaDB,
 //!    clé WireGuard) ;
 //! 2. si le tunnel est activé, il est monté (sinon connexion directe) ;
+//!    MariaDB et les hôtes dans AllowedIPs sont alors joints à travers lui ;
 //! 3. connexion à MariaDB, migrations ;
 //! 4. le même mot de passe ouvre le coffre de la base (créé au premier
 //!    lancement).
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use crate::config::Config;
 use crate::db::Db;
 use crate::tree::Tree;
+use crate::tunnel::{Settings, Status, Tunnel};
 use crate::vault::{MasterKey, VaultMeta};
 use crate::{Error, Result};
 
@@ -33,6 +36,8 @@ pub struct Workspace {
     pub config_path: PathBuf,
     pub db: Db,
     keys: Keys,
+    /// Tunnel WireGuard monté à l'ouverture, s'il est activé.
+    tunnel: Option<Tunnel>,
 }
 
 impl Workspace {
@@ -44,7 +49,7 @@ impl Workspace {
         if !had_local {
             config.save(config_path)?;
         }
-        let db = connect(&config, &local).await?;
+        let (db, tunnel) = connect(&config, &local).await?;
         let db_key = match db.vault_meta().await? {
             Some(meta) => meta.unlock(password.as_bytes())?,
             None => {
@@ -65,6 +70,7 @@ impl Workspace {
             config_path: config_path.to_owned(),
             db,
             keys: Keys { local, db: db_key },
+            tunnel,
         })
     }
 
@@ -76,6 +82,31 @@ impl Workspace {
     /// Clé du coffre local (mot de passe MariaDB, clé WireGuard).
     pub fn local_key(&self) -> &MasterKey {
         &self.keys.local
+    }
+
+    /// État du tunnel WireGuard (`None` : connexion directe).
+    pub fn tunnel_status(&self) -> Option<Status> {
+        self.tunnel.as_ref().map(Tunnel::status)
+    }
+
+    /// Clé publique WireGuard de Rackline (à déclarer chez le pair), si
+    /// une clé privée est enregistrée.
+    pub fn wg_public_key(&self) -> Option<String> {
+        let private = self.config.wg_private_key(&self.keys.local).ok()?;
+        crate::tunnel::public_key(&private).ok()
+    }
+
+    /// Enregistre la clé privée WireGuard (chiffrée). `générer` crée une
+    /// nouvelle paire de clés.
+    pub fn set_wg_private_key(&mut self, value: &str) -> Result<()> {
+        let value = value.trim();
+        let private = if value == "générer" {
+            crate::tunnel::generate_keypair()?.0
+        } else {
+            crate::tunnel::parse_key(value)?;
+            zeroize::Zeroizing::new(value.to_owned())
+        };
+        self.config.set_wg_private_key(&self.keys.local, &private)
     }
 
     /// Enregistre la configuration locale.
@@ -112,9 +143,10 @@ impl Workspace {
                 host.name
             )));
         }
+        let (address, port) = route(self.tunnel.as_ref(), &host.address, host.port).await?;
         Ok(crate::ssh::Target {
-            address: host.address.clone(),
-            port: host.port,
+            address,
+            port,
             user,
             auth,
         })
@@ -128,11 +160,6 @@ impl Workspace {
         cols: u16,
         rows: u16,
     ) -> Result<(crate::ssh::Shell, Option<crate::ssh::HostKey>)> {
-        if self.config.tunnel.enabled {
-            return Err(Error::Invalid(
-                "le tunnel WireGuard n'est pas encore disponible pour SSH".into(),
-            ));
-        }
         let target = self.ssh_target(host).await?;
         let known = self.known_keys(host.id).await?;
         let (shell, key) = crate::ssh::open_shell(&target, &known, cols, rows).await?;
@@ -211,16 +238,48 @@ impl Workspace {
     }
 }
 
-/// Connexion directe à MariaDB (le tunnel est géré par le module `tunnel`).
-async fn connect(config: &Config, local: &MasterKey) -> Result<Db> {
-    if config.tunnel.enabled {
-        return Err(Error::Config(
-            "le tunnel WireGuard est activé mais pas encore disponible dans cette version".into(),
-        ));
-    }
+/// Monte le tunnel s'il est activé, puis se connecte à MariaDB (à travers
+/// le tunnel si son adresse est dans AllowedIPs).
+async fn connect(config: &Config, local: &MasterKey) -> Result<(Db, Option<Tunnel>)> {
+    let tunnel = if config.tunnel.enabled {
+        let key = config.wg_private_key(local)?;
+        Some(Tunnel::start(Settings::from_config(&config.tunnel, &key).await?).await?)
+    } else {
+        None
+    };
     let d = &config.database;
     let password = config.db_password(local)?;
-    Db::connect(&d.host, d.port, &d.user, &password, &d.name).await
+    let (host, port) = route(tunnel.as_ref(), &d.host, d.port).await?;
+    let db = Db::connect(&host, port, &d.user, &password, &d.name).await?;
+    Ok((db, tunnel))
+}
+
+/// Adresse à utiliser pour joindre `address:port` : un port local relayé
+/// par le tunnel si l'adresse est dans AllowedIPs, sinon l'adresse telle
+/// quelle (connexion directe).
+async fn route(tunnel: Option<&Tunnel>, address: &str, port: u16) -> Result<(String, u16)> {
+    let Some(t) = tunnel else {
+        return Ok((address.to_owned(), port));
+    };
+    let ip = match address.parse::<Ipv4Addr>() {
+        Ok(ip) => Some(ip),
+        Err(_) => tokio::net::lookup_host((address, port))
+            .await
+            .ok()
+            .and_then(|mut a| {
+                a.find_map(|a| match a.ip() {
+                    IpAddr::V4(v) => Some(v),
+                    IpAddr::V6(_) => None,
+                })
+            }),
+    };
+    match ip {
+        Some(ip) if t.routes(ip) => {
+            let local = t.forward(SocketAddr::from((ip, port))).await?;
+            Ok((Ipv4Addr::LOCALHOST.to_string(), local))
+        }
+        _ => Ok((address.to_owned(), port)),
+    }
 }
 
 #[cfg(test)]
@@ -235,7 +294,7 @@ mod tests {
         let Some(path) = testing::test_config(&dir, "maitre").await else {
             return;
         };
-        let mut ws = Workspace::open(&path, "maitre").await.unwrap();
+        let ws = Workspace::open(&path, "maitre").await.unwrap();
         let srv = testing::ssh_server().await;
         let mut host = ws
             .db
@@ -301,12 +360,7 @@ mod tests {
         ws.db.forget_host_keys(host.id).await.unwrap();
         ws.metrics_job(&host).await.unwrap().await.unwrap();
         assert_eq!(ws.db.known_hosts(host.id).await.unwrap().len(), 1);
-
-        ws.config.tunnel.enabled = true;
-        assert!(matches!(
-            ws.open_shell(&host, 80, 24).await,
-            Err(Error::Invalid(_))
-        ));
+        assert_eq!(ws.tunnel_status(), None);
     }
 
     #[tokio::test]
@@ -351,7 +405,21 @@ mod tests {
         assert_eq!(ws.tree().await.unwrap().uncategorized.len(), 3);
         ws.save_config().unwrap();
 
-        // Tunnel activé : refusé tant qu'il n'est pas disponible.
+        // Clé WireGuard : générée, puis importée ; une valeur invalide est
+        // refusée.
+        let mut ws = ws;
+        assert_eq!(ws.wg_public_key(), None);
+        ws.set_wg_private_key("générer").unwrap();
+        let pk = ws.wg_public_key().unwrap();
+        assert_eq!(crate::tunnel::parse_key(&pk).unwrap().len(), 32);
+        let (privee, publique) = crate::tunnel::generate_keypair().unwrap();
+        ws.set_wg_private_key(&format!(" {} ", privee.as_str()))
+            .unwrap();
+        assert_eq!(ws.wg_public_key().unwrap(), publique);
+        assert!(ws.set_wg_private_key("pas-une-cle").is_err());
+        assert_eq!(ws.wg_public_key().unwrap(), publique);
+
+        // Tunnel activé sans clé privée : refusé.
         let mut c = Config::load(&path).unwrap();
         c.tunnel.enabled = true;
         c.save(&path).unwrap();
@@ -359,6 +427,59 @@ mod tests {
             Workspace::open(&path, "maitre").await,
             Err(Error::Config(_))
         ));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn base_et_ssh_a_travers_le_tunnel() {
+        let dir = testing::temp_dir("ws-wg");
+        let Some(path) = testing::test_config(&dir, "maitre").await else {
+            return;
+        };
+        // Le pair relaie MariaDB (3306) et un serveur SSH (22).
+        let peer = testing::wg_peer().await;
+        testing::route_db_through(&path, "maitre", &peer);
+        let srv = testing::ssh_server().await;
+        peer.tunnel
+            .listen(22, SocketAddr::from((Ipv4Addr::LOCALHOST, srv.port)));
+        let ws = Workspace::open(&path, "maitre").await.unwrap();
+        assert!(ws.tunnel_status().unwrap().up());
+        let key = ws.key().clone();
+        let cred = ws
+            .db
+            .create_credential(&key, "c", testing::SSH_USER, testing::SSH_PASSWORD)
+            .await
+            .unwrap();
+        let mut host = ws
+            .db
+            .create_host(&NewHost {
+                name: "distant".into(),
+                address: testing::WG_PEER_IP.to_string(),
+                port: 22,
+                credential_id: Some(cred),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let target = ws.ssh_target(&host).await.unwrap();
+        assert_eq!(target.address, "127.0.0.1");
+        assert_ne!(target.port, 22);
+        let (shell, first) = ws.open_shell(&host, 80, 24).await.unwrap();
+        assert_eq!(first, Some(srv.host_key.clone()));
+        shell.close();
+        let m = ws.metrics_job(&host).await.unwrap().await.unwrap();
+        assert!(m.version.unwrap().starts_with("Debian"));
+
+        // Hors AllowedIPs : connexion directe, adresse inchangée.
+        host.address = "127.0.0.1".into();
+        host.port = srv.port;
+        let target = ws.ssh_target(&host).await.unwrap();
+        assert_eq!(
+            (target.address.as_str(), target.port),
+            ("127.0.0.1", srv.port)
+        );
+        host.address = "localhost".into();
+        assert_eq!(ws.ssh_target(&host).await.unwrap().address, "localhost");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
