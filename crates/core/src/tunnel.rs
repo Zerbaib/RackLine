@@ -107,6 +107,21 @@ pub fn generate_keypair() -> Result<(Zeroizing<String>, String)> {
     Ok((private, public))
 }
 
+/// Vérifie la configuration du tunnel sans le monter (ni résolution DNS).
+pub fn check(c: &TunnelConfig) -> Result<()> {
+    Net::parse(&c.address)?;
+    parse_key(&c.peer_public_key)
+        .map_err(|_| Error::Config("clé publique du pair invalide".into()))?;
+    Net::parse_list(&c.allowed_ips)?;
+    match c.endpoint.trim().rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() && p.parse::<u16>().is_ok() => Ok(()),
+        _ => Err(Error::Config(format!(
+            "endpoint invalide : « {} » (attendu hôte:port)",
+            c.endpoint
+        ))),
+    }
+}
+
 /// Paramètres complets du tunnel, clé privée déchiffrée.
 pub struct Settings {
     private_key: StaticSecret,
