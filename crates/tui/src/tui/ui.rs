@@ -10,7 +10,7 @@ use ratatui::widgets::{
 
 use rackline_core::poste::{self, Snapshot};
 
-use super::app::{App, Item, Mode};
+use super::app::{App, HostMetrics, Item, Mode};
 
 pub const ACCENT: Color = Color::Rgb(94, 200, 230);
 const MUTED: Color = Color::Rgb(120, 130, 145);
@@ -158,7 +158,14 @@ fn draw_tree(f: &mut Frame, app: &App, area: Rect) {
             ])),
             Item::Host { host, depth } => ListItem::new(Line::from(vec![
                 Span::raw("  ".repeat(*depth)),
-                Span::styled("● ", Style::default().fg(MUTED)),
+                Span::styled(
+                    "● ",
+                    Style::default().fg(match app.metrics.get(&host.id) {
+                        Some(HostMetrics::Ready(..)) => OK,
+                        Some(HostMetrics::Failed(..)) => Color::Red,
+                        _ => MUTED,
+                    }),
+                ),
                 Span::raw(host.name.clone()),
                 Span::styled(format!("  {}", host.address), Style::default().fg(MUTED)),
             ])),
@@ -270,16 +277,13 @@ fn draw_right(f: &mut Frame, app: &App, area: Rect) {
                     .wrap(Wrap { trim: true }),
                 card,
             );
-            let stats_lines = vec![
-                gauge_line("CPU", None, stats.width),
-                gauge_line("RAM", None, stats.width),
-                gauge_line("Disque", None, stats.width),
-                Line::from(Span::styled(
-                    "Métriques sans agent : en attente de la collecte.",
-                    Style::default().fg(MUTED),
-                )),
-            ];
-            f.render_widget(Paragraph::new(stats_lines).block(block("Métriques")), stats);
+            let stats_lines = metrics_lines(app.metrics.get(&host.id), stats.width);
+            f.render_widget(
+                Paragraph::new(stats_lines)
+                    .block(block("Métriques"))
+                    .wrap(Wrap { trim: true }),
+                stats,
+            );
         }
         Some(Item::Category { name, count, .. }) => {
             let lines = vec![
@@ -308,6 +312,72 @@ fn draw_right(f: &mut Frame, app: &App, area: Rect) {
             ];
             f.render_widget(Paragraph::new(lines).block(block("Bienvenue")), content);
         }
+    }
+}
+
+/// Lignes du bloc « Métriques » d'un hôte.
+pub fn metrics_lines(state: Option<&HostMetrics>, width: u16) -> Vec<Line<'static>> {
+    let row = |k: &str, v: String| {
+        Line::from(vec![
+            Span::styled(format!("{k:<8}"), Style::default().fg(MUTED)),
+            Span::raw(v),
+        ])
+    };
+    let size = |u: Option<u64>, t: Option<u64>| match (u, t) {
+        (Some(u), Some(t)) => Some(format!(
+            " {} / {}",
+            poste::fmt_bytes(u),
+            poste::fmt_bytes(t)
+        )),
+        _ => None,
+    };
+    match state {
+        Some(HostMetrics::Ready(m, at)) => {
+            let dash = || "—".to_owned();
+            vec![
+                row("Modèle", m.model.clone().unwrap_or_else(dash)),
+                row("Système", m.version.clone().unwrap_or_else(dash)),
+                row(
+                    "Uptime",
+                    m.uptime.map(poste::fmt_uptime).unwrap_or_else(dash),
+                ),
+                gauge_line("CPU", m.cpu.map(f64::from), width),
+                gauge_text("RAM", m.mem_percent(), width, size(m.mem_used, m.mem_total)),
+                gauge_text(
+                    "Disque",
+                    m.disk_percent(),
+                    width,
+                    size(m.disk_used, m.disk_total),
+                ),
+                row(
+                    "Temp.",
+                    m.temp.map(|t| format!("{t:.0} °C")).unwrap_or_else(dash),
+                ),
+                Line::from(Span::styled(
+                    format!(
+                        "relevé il y a {} s · m pour rafraîchir",
+                        at.elapsed().as_secs()
+                    ),
+                    Style::default().fg(MUTED),
+                )),
+            ]
+        }
+        Some(HostMetrics::Failed(e, _)) => vec![
+            Line::from(Span::styled(
+                format!("Relevé impossible : {e}"),
+                Style::default().fg(Color::Red),
+            )),
+            Line::from(Span::styled("m pour réessayer", Style::default().fg(MUTED))),
+        ],
+        _ => vec![
+            gauge_line("CPU", None, width),
+            gauge_line("RAM", None, width),
+            gauge_line("Disque", None, width),
+            Line::from(Span::styled(
+                "Relevé sans agent en cours (SSH)…",
+                Style::default().fg(MUTED),
+            )),
+        ],
     }
 }
 
@@ -706,6 +776,7 @@ fn draw_help(f: &mut Frame) {
         ("v", "coffre : identifiants et clés SSH"),
         ("S", "réglages : tunnel WireGuard, verrouillage"),
         ("F5", "recharger depuis la base"),
+        ("m", "relever les métriques de l'hôte"),
         ("L", "verrouiller le coffre"),
         ("q", "quitter"),
     ];

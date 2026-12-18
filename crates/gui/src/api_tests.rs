@@ -361,3 +361,26 @@ async fn sessions_ssh() {
     assert!(o3.new_fingerprint.is_some());
     s.ssh_close(o3.id);
 }
+
+#[tokio::test]
+async fn metriques_d_un_hote() {
+    let Some(s) = state().await else { return };
+    let srv = testing::ssh_server().await;
+    let cred = s
+        .add_credential("test", testing::SSH_USER, testing::SSH_PASSWORD)
+        .await
+        .unwrap();
+    let mut f = host_form("rb", None);
+    f.address = "127.0.0.1".into();
+    f.port = srv.port;
+    f.kind = "routeros".into();
+    f.credential_id = Some(cred);
+    let h = s.save_host(f).await.unwrap();
+    let m = s.host_metrics(h.id).await.unwrap();
+    assert_eq!(m.model.as_deref(), Some("RB5009UG+S+"));
+    assert_eq!(m.cpu, Some(3.0));
+    // Empreinte enregistrée au premier relevé.
+    assert_eq!(s.host_detail(h.id).await.unwrap().fingerprints.len(), 1);
+    s.lock().await;
+    assert!(matches!(s.host_metrics(h.id).await, Err(Error::Locked)));
+}

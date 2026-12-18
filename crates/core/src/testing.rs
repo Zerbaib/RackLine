@@ -132,6 +132,56 @@ pub struct TestSsh {
 }
 
 pub const SSH_USER: &str = "admin";
+
+/// Sortie du script Linux sur une Debian/Proxmox (serveur de test).
+pub const LINUX_OUTPUT: &str = "#os
+PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"
+NAME=\"Debian GNU/Linux\"
+#kernel
+6.8.12-5-pve
+#uptime
+1051200.42 3921000.10
+#stat
+cpu  1000 0 500 8000 500 0 0 0 0 0
+cpu  1100 0 550 8300 550 0 0 0 0 0
+#mem
+MemTotal:       32768000 kB
+MemFree:         1000000 kB
+MemAvailable:   19660800 kB
+#df
+Filesystem     1024-blocks      Used Available Capacity Mounted on
+/dev/mapper/pve-root 98304000 49152000 49152000      50% /
+#temp
+48000
+41500
+#model
+ProLiant DL360 Gen10
+#pve
+pve-manager/8.3.2/3e76eec21c4a14a7 (running kernel: 6.8.12-5-pve)
+#net
+eno1  lo  vmbr0
+#fin
+";
+
+/// Sortie de `/system resource print; /system health print` (RouterOS 7).
+pub const ROUTEROS_OUTPUT: &str = "                   uptime: 2w3d4h5m6s
+                  version: 7.16.1 (stable)
+               build-time: 2024-10-10 14:03:32
+                 free-memory: 896.0MiB
+             total-memory: 1024.0MiB
+                      cpu: ARM64
+                cpu-count: 4
+                 cpu-load: 3%
+           free-hdd-space: 900.5MiB
+          total-hdd-space: 1024.0MiB
+        architecture-name: arm64
+               board-name: RB5009UG+S+
+                 platform: MikroTik
+Columns: NAME, VALUE, TYPE
+#  NAME              VALUE  TYPE
+0  cpu-temperature   45     C
+1  board-temperature 38     C
+";
 pub const SSH_PASSWORD: &str = "secret";
 
 #[derive(Clone)]
@@ -195,6 +245,28 @@ impl russh::server::Handler for SshServer {
         session: &mut russh::server::Session,
     ) -> Result<(), Self::Error> {
         session.data(channel, format!("taille {cols}x{rows}\r\n").into_bytes())?;
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: russh::ChannelId,
+        command: &[u8],
+        session: &mut russh::server::Session,
+    ) -> Result<(), Self::Error> {
+        let command = String::from_utf8_lossy(command);
+        let out = if command.contains("#os") {
+            LINUX_OUTPUT
+        } else if command.starts_with("/system") {
+            ROUTEROS_OUTPUT
+        } else {
+            "commande inconnue\n"
+        };
+        session.channel_success(channel)?;
+        session.data(channel, out.as_bytes().to_vec())?;
+        session.exit_status_request(channel, 0)?;
+        session.eof(channel)?;
+        session.close(channel)?;
         Ok(())
     }
 

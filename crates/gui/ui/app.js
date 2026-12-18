@@ -19,6 +19,7 @@ const state = {
   split: false,
   nextTab: 1,
   sessionTabs: new Map(), // id de session SSH → onglet
+  metrics: new Map(), // id d'hôte → { at, data } | { at, error } | { loading }
   poste: null,
 };
 
@@ -117,7 +118,7 @@ function renderTree() {
   const hostNode = (h, depth) => {
     const sel = state.selected?.type === "host" && state.selected.id === h.id;
     const d = addNode(
-      `<span class="caret"></span><span class="dot"></span><span class="name">${esc(h.name)}</span><span class="addr">${esc(h.address)}</span>`,
+      `<span class="caret"></span><span class="dot ${hostDot(h.id)}"></span><span class="name">${esc(h.name)}</span><span class="addr">${esc(h.address)}</span>`,
       "host" + (sel ? " selected" : ""), depth, () => selectHost(h.id), { host: h.id });
     d.draggable = true;
     d.ondragstart = (e) => e.dataTransfer.setData("text/host", String(h.id));
@@ -164,6 +165,48 @@ function toggle(id) {
   if (state.collapsed.has(id)) state.collapsed.delete(id); else state.collapsed.add(id);
   localStorage.setItem("collapsed", JSON.stringify([...state.collapsed]));
   renderTree();
+}
+
+// ---------- métriques des hôtes ----------
+
+const METRICS_TTL = 60000;
+const hostDot = (id) => { const m = state.metrics.get(id); return m?.data ? "ok" : m?.error ? "bad" : ""; };
+
+async function loadMetrics(id, force = false) {
+  const cur = state.metrics.get(id);
+  if (cur?.loading || (!force && cur && Date.now() - cur.at < METRICS_TTL)) return;
+  state.metrics.set(id, { loading: true, at: Date.now() });
+  if (state.selected?.type === "host" && state.selected.id === id) renderMetrics(id);
+  let entry;
+  try { entry = { at: Date.now(), data: await invoke("host_metrics", { hostId: id }) }; }
+  catch (e) { entry = { at: Date.now(), error: String(e) }; }
+  state.metrics.set(id, entry);
+  renderTree();
+  if (state.selected?.type === "host" && state.selected.id === id) renderMetrics(id);
+}
+
+function renderMetrics(id) {
+  const m = state.metrics.get(id);
+  const d = m?.data;
+  const dash = (v) => v ?? "—";
+  $("d-model").textContent = dash(d?.model);
+  $("d-version").textContent = dash(d?.version);
+  $("d-uptime").textContent = d?.uptime != null ? fmtUptime(d.uptime) : "—";
+  const meter = (key, used, total, text) => {
+    const p = used != null && total ? pct(used, total) : null;
+    if (p != null) bar($(`m-${key}`), p); else $(`m-${key}`).style.width = "0";
+    $(`v-${key}`).textContent = text ?? (p != null ? `${Math.round(p)} %` : "—");
+  };
+  meter("cpu", d?.cpu, d?.cpu != null ? 100 : null);
+  meter("ram", d?.mem_used, d?.mem_total);
+  meter("disk", d?.disk_used, d?.disk_total);
+  $("d-temp").textContent = d?.temp != null ? `${Math.round(d.temp)} °C` : "—";
+  $("d-ifaces").textContent = d?.interfaces?.length ? d.interfaces.join(" · ") : "—";
+  $("d-mstate").textContent = m?.loading ? "Relevé sans agent en cours (SSH)…"
+    : m?.error ? `Relevé impossible : ${m.error}`
+    : m ? `Relevé à ${new Date(m.at).toLocaleTimeString("fr-FR")}` : "";
+  $("d-mstate").classList.toggle("danger-text", !!m?.error);
+  $("d-dot").className = `dot big ${hostDot(id)}`;
 }
 
 // ---------- ce poste ----------
@@ -262,6 +305,8 @@ async function selectHost(id, rerender = true) {
   $("d-access").textContent = access || "—";
   $("d-fp").textContent = d.fingerprints.join("\n") || "jamais connecté";
   $("d-forget").hidden = d.fingerprints.length === 0;
+  renderMetrics(id);
+  loadMetrics(id);
   $("d-notes").textContent = d.host.notes || "—";
 }
 
@@ -541,6 +586,7 @@ $("btn-new-tab").onclick = () => { const h = findHost(state.selected?.id); if (h
 $("btn-split").onclick = () => { state.split = !state.split; if (state.active) activate(state.active); else renderTabs(); };
 $("btn-sftp").onclick = () => message("SFTP : prévu après le client SSH.");
 $("d-connect").onclick = () => { const h = findHost(state.selected?.id); if (h) openTab(h); };
+$("d-refresh").onclick = () => { if (state.selected?.type === "host") loadMetrics(state.selected.id, true); };
 $("d-forget").onclick = () => {
   const h = findHost(state.selected?.id);
   if (h) confirmBox(`Oublier l'empreinte de ${h.name} ? La prochaine connexion enregistrera la nouvelle clé.`, async () => {
@@ -612,6 +658,12 @@ setInterval(() => {
   if ($("lock-screen").hidden && $("setup-screen").hidden) refreshPoste();
 }, 2000);
 $("poste-card").onclick = selectPoste;
+
+// Métriques de l'hôte sélectionné : relevées de nouveau quand elles ont
+// plus d'une minute.
+setInterval(() => {
+  if ($("lock-screen").hidden && state.selected?.type === "host") loadMetrics(state.selected.id);
+}, 15000);
 
 // Sortie des sessions SSH, poussée par le cœur Rust.
 window.__TAURI__.event.listen("ssh-data", (e) => {

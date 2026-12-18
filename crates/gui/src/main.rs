@@ -81,6 +81,14 @@ fn ssh_close(s: State<'_, GuiState>, id: u32) {
 }
 
 #[tauri::command]
+async fn host_metrics(
+    s: State<'_, GuiState>,
+    host_id: Id,
+) -> R<rackline_core::metrics::RemoteMetrics> {
+    s.host_metrics(host_id).await.map_err(e)
+}
+
+#[tauri::command]
 async fn forget_host_keys(s: State<'_, GuiState>, host_id: Id) -> R<()> {
     s.forget_host_keys(host_id).await.map_err(e)
 }
@@ -216,6 +224,7 @@ fn main() {
             ssh_resize,
             ssh_close,
             forget_host_keys,
+            host_metrics,
             setup,
             unlock,
             lock,

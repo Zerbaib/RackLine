@@ -157,3 +157,5 @@ input[type=checkbox] { width: auto; accent-color: var(--accent); }
 #poste-detail .meter b { white-space: nowrap; }
 button.link { background: none; border: none; color: var(--accent); padding: 0 2px; font-size: 11px; cursor: pointer; }
 button.link:hover { text-decoration: underline; }
+h3 .link { float: right; text-transform: none; letter-spacing: 0; }
+#d-mstate { font-size: 11px; margin-top: 6px; }
