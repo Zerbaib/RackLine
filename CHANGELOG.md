@@ -8,7 +8,7 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
-## v1.4.0 (en cours)
+## v1.4.9 (18/12/2026)
 
 ```diff
 +) cœur - mode hors ligne : cache local chiffré de la base, utilisable 30 min après le dernier contact (lecture seule), lancement possible hors ligne;
