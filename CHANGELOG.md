@@ -8,6 +8,13 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.3.7 (18/12/2026)
+
+```diff
+~) paquets - dépôt APT à l'adresse https://zerbaib.fr/RackLine : apt refusait la redirection de zerbaib.github.io vers http://zerbaib.fr;
+~) version - 1.3.7;
+```
+
 ## v1.3.6 (18/12/2026)
 
 ```diff
