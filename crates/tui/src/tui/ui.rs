@@ -119,7 +119,7 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(OK),
         ),
         Span::styled("│ ", Style::default().fg(PANEL)),
-        Span::styled("🔓 coffre ouvert ", Style::default().fg(WARN)),
+        Span::styled("◇ coffre ouvert ", Style::default().fg(WARN)),
         Span::styled("│ ", Style::default().fg(PANEL)),
         Span::styled(
             "? aide  / rechercher  h ce poste  v coffre  S réglages  B sauvegarde  L verrouiller",
@@ -729,7 +729,7 @@ fn draw_vault(f: &mut Frame, app: &App, selected: usize) {
             .iter()
             .map(|e| match e {
                 VaultEntry::Credential { name, username, .. } => ListItem::new(Line::from(vec![
-                    Span::styled("🔑 ", Style::default().fg(WARN)),
+                    Span::styled("◆ ", Style::default().fg(WARN)),
                     Span::raw(format!("{name:<24}")),
                     Span::styled(
                         format!("utilisateur {username}   mot de passe ••••••"),
@@ -902,10 +902,7 @@ pub fn draw_lock(f: &mut Frame, typed: usize, error: Option<&str>) {
     f.render_widget(Clear, area);
     let mut lines = vec![
         Line::raw(""),
-        Line::from(Span::styled(
-            "🔒 Coffre verrouillé",
-            Style::default().bold(),
-        )),
+        Line::from(Span::styled("■ Coffre verrouillé", Style::default().bold())),
         Line::raw(""),
         Line::from(vec![
             Span::styled("Mot de passe maître : ", Style::default().fg(MUTED)),

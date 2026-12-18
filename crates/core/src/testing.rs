@@ -407,6 +407,11 @@ impl russh::server::Handler for SshServer {
 
 /// Démarre un serveur SSH de test.
 pub async fn ssh_server() -> TestSsh {
+    ssh_server_with(russh::Preferred::default()).await
+}
+
+/// Serveur SSH de test limité aux algorithmes donnés (équipement ancien).
+pub async fn ssh_server_with(preferred: russh::Preferred) -> TestSsh {
     use std::sync::Arc;
     let host = ed25519_key();
     let client = ed25519_key();
@@ -415,6 +420,7 @@ pub async fn ssh_server() -> TestSsh {
         keys: vec![host],
         auth_rejection_time: std::time::Duration::from_millis(1),
         auth_rejection_time_initial: Some(std::time::Duration::ZERO),
+        preferred,
         ..Default::default()
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
