@@ -507,7 +507,7 @@ impl App {
             .into_iter()
             .map(|c| (c.id, (c.name, c.username)))
             .collect();
-        let keys = self.ws.db.ssh_keys().await?;
+        let keys = self.ws.ssh_keys().await?;
         let mut entries: Vec<VaultEntry> = self
             .creds
             .iter()
@@ -881,7 +881,7 @@ impl App {
 
     pub async fn credential_names(&self) -> Vec<String> {
         let mut v = vec!["-".to_owned()];
-        if let Ok(c) = self.ws.db.credentials().await {
+        if let Ok(c) = self.ws.credentials().await {
             v.extend(c.into_iter().map(|c| c.name));
         }
         v
@@ -889,7 +889,7 @@ impl App {
 
     pub async fn key_names(&self) -> Vec<String> {
         let mut v = vec!["-".to_owned()];
-        if let Ok(k) = self.ws.db.ssh_keys().await {
+        if let Ok(k) = self.ws.ssh_keys().await {
             v.extend(k.into_iter().map(|k| k.name));
         }
         v
@@ -982,9 +982,9 @@ impl App {
                 } else {
                     self.tree.find_path(&v(4)).map(|n| n.category.id)
                 };
-                let creds = self.ws.db.credentials().await.map_err(|e| e.to_string())?;
+                let creds = self.ws.credentials().await.map_err(|e| e.to_string())?;
                 let credential_id = creds.iter().find(|c| c.name == v(5)).map(|c| c.id);
-                let keys = self.ws.db.ssh_keys().await.map_err(|e| e.to_string())?;
+                let keys = self.ws.ssh_keys().await.map_err(|e| e.to_string())?;
                 let ssh_key_id = keys.iter().find(|k| k.name == v(6)).map(|k| k.id);
                 let new = NewHost {
                     category_id,

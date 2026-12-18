@@ -263,7 +263,7 @@ impl GuiState {
             None => Config::load(&self.config_path).unwrap_or_default(),
         };
         let hosts = match &inner.ws {
-            Some(ws) => ws.db.hosts().await.map(|h| h.len()).unwrap_or(0),
+            Some(ws) => ws.hosts().await.map(|h| h.len()).unwrap_or(0),
             None => 0,
         };
         let tunnel = inner.ws.as_ref().and_then(Workspace::tunnel_status);
@@ -357,7 +357,7 @@ impl GuiState {
     ) -> Result<Opened> {
         let (shell, key) = self
             .with_ws(async |ws| {
-                let host = ws.db.host(host_id).await?;
+                let host = ws.host(host_id).await?;
                 ws.open_shell(&host, cols, rows).await
             })
             .await?;
@@ -420,7 +420,7 @@ impl GuiState {
     pub async fn sftp_open(&self, host_id: Id) -> Result<SftpOpened> {
         let (sftp, key) = self
             .with_ws(async |ws| {
-                let host = ws.db.host(host_id).await?;
+                let host = ws.host(host_id).await?;
                 ws.open_sftp(&host).await
             })
             .await?;
@@ -525,7 +525,7 @@ impl GuiState {
         }
         let batch = self
             .with_ws(async |ws| {
-                let all = ws.db.hosts().await?;
+                let all = ws.hosts().await?;
                 let hosts: Vec<Host> = all
                     .into_iter()
                     .filter(|h| host_ids.contains(&h.id))
@@ -635,7 +635,7 @@ impl GuiState {
     pub async fn host_metrics(&self, host_id: Id) -> Result<RemoteMetrics> {
         let job = self
             .with_ws(async |ws| {
-                let host = ws.db.host(host_id).await?;
+                let host = ws.host(host_id).await?;
                 ws.metrics_job(&host).await
             })
             .await?;
@@ -654,17 +654,17 @@ impl GuiState {
 
     pub async fn host_detail(&self, id: Id) -> Result<HostDetail> {
         self.with_ws(async |ws| {
-            let host = ws.db.host(id).await?;
+            let host = ws.host(id).await?;
             let tree = ws.tree().await?;
             let credential = match host.credential_id {
                 Some(c) => {
-                    let c = ws.db.credential(c).await?;
+                    let c = ws.credential(c).await?;
                     Some(format!("{} ({})", c.name, c.username))
                 }
                 None => None,
             };
             let ssh_key = match host.ssh_key_id {
-                Some(k) => Some(ws.db.ssh_key(k).await?.name),
+                Some(k) => Some(ws.ssh_key(k).await?.name),
                 None => None,
             };
             let fingerprints = ws
@@ -722,7 +722,7 @@ impl GuiState {
     pub async fn update_category(&self, id: Id, name: &str, parent_id: Option<Id>) -> Result<()> {
         self.with_ws(async |ws| {
             ws.db.rename_category(id, name).await?;
-            if ws.db.category(id).await?.parent_id != parent_id {
+            if ws.category(id).await?.parent_id != parent_id {
                 ws.db.move_category(id, parent_id).await?;
             }
             Ok(())

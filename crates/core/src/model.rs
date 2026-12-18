@@ -104,7 +104,7 @@ pub struct NewHost {
 }
 
 /// Identifiant réutilisable (utilisateur + mot de passe chiffré).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credential {
     pub id: Id,
     pub name: String,
@@ -114,7 +114,7 @@ pub struct Credential {
 }
 
 /// Clé SSH dont la partie privée est chiffrée.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshKey {
     pub id: Id,
     pub name: String,
@@ -140,7 +140,7 @@ pub struct WgProfile {
 }
 
 /// Empreinte connue d'un hôte SSH.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownHost {
     pub host_id: Id,
     pub key_type: String,

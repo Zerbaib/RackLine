@@ -9,10 +9,14 @@
 //! 3. connexion à MariaDB, migrations ;
 //! 4. le même mot de passe ouvre le coffre de la base (créé au premier
 //!    lancement).
+//!
+//! Si MariaDB ne répond pas, l'espace de travail passe sur son cache (voir
+//! [`crate::cache`]) : lectures depuis la copie locale, écritures refusées.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
+use crate::cache::{CACHE_TTL, Link, LinkEvent, LinkState, Snapshot};
 use crate::config::Config;
 use crate::db::Db;
 use crate::tree::Tree;
@@ -38,6 +42,10 @@ pub struct Workspace {
     keys: Keys,
     /// Tunnel WireGuard monté à l'ouverture, s'il est activé.
     tunnel: Option<Tunnel>,
+    /// Copie de la base pour le mode hors ligne.
+    cache: std::sync::RwLock<Snapshot>,
+    cache_path: PathBuf,
+    link: std::sync::Mutex<Link>,
 }
 
 impl Workspace {
@@ -50,6 +58,15 @@ impl Workspace {
             config.save(config_path)?;
         }
         let (db, tunnel) = connect(&config, &local).await?;
+        let cache_path = Snapshot::path(config_path);
+        let db = match db {
+            Ok(db) => db,
+            Err(Error::Offline(reason)) => {
+                return Self::open_offline(config, config_path, password, local, tunnel, reason)
+                    .await;
+            }
+            Err(e) => return Err(e),
+        };
         let db_key = match db.vault_meta().await? {
             Some(meta) => meta.unlock(password.as_bytes())?,
             None => {
@@ -65,13 +82,255 @@ impl Workspace {
                 key
             }
         };
+        let snapshot = Snapshot::take(&db).await.unwrap_or_default();
+        let _ = snapshot.save(&cache_path, &local);
         Ok(Self {
             config,
             config_path: config_path.to_owned(),
             db,
             keys: Keys { local, db: db_key },
             tunnel,
+            cache: std::sync::RwLock::new(snapshot),
+            cache_path,
+            link: std::sync::Mutex::new(Link::online(crate::cache::now())),
         })
+    }
+
+    /// Ouverture alors que la base ne répond pas : le coffre de la base
+    /// est ouvert avec la méta du cache, s'il a moins de 30 min.
+    async fn open_offline(
+        config: Config,
+        config_path: &Path,
+        password: &str,
+        local: MasterKey,
+        tunnel: Option<Tunnel>,
+        reason: String,
+    ) -> Result<Self> {
+        let cache_path = Snapshot::path(config_path);
+        let snapshot = Snapshot::load(&cache_path, &local)
+            .map_err(|_| Error::Offline(format!("{reason} (aucun cache local)")))?;
+        let now = crate::cache::now();
+        let age = now - snapshot.taken;
+        if age >= CACHE_TTL {
+            return Err(Error::Offline(format!(
+                "{reason} (cache trop ancien : {})",
+                crate::cache::duration(age)
+            )));
+        }
+        let meta = snapshot
+            .vault_meta
+            .clone()
+            .ok_or_else(|| Error::Offline(format!("{reason} (cache sans coffre)")))?;
+        let db_key = meta.unlock(password.as_bytes())?;
+        let d = &config.database;
+        let db_password = config.db_password(&local)?;
+        let (host, port) = route(tunnel.as_ref(), &d.host, d.port).await?;
+        let db = Db::lazy(&host, port, &d.user, &db_password, &d.name);
+        let link = Link::offline(now, snapshot.taken, &short_reason(&reason));
+        Ok(Self {
+            config,
+            config_path: config_path.to_owned(),
+            db,
+            keys: Keys { local, db: db_key },
+            tunnel,
+            cache: std::sync::RwLock::new(snapshot),
+            cache_path,
+            link: std::sync::Mutex::new(link),
+        })
+    }
+
+    // ---------- liaison avec la base ----------
+
+    /// État de la liaison avec la base.
+    pub fn link_state(&self) -> LinkState {
+        self.link.lock().unwrap().state(crate::cache::now())
+    }
+
+    /// Prochain essai de reconnexion (secondes Unix), hors ligne.
+    pub fn next_probe(&self) -> Option<i64> {
+        self.link.lock().unwrap().next_probe(crate::cache::now())
+    }
+
+    /// Journal des chutes, fins de cache et retours.
+    pub fn link_journal(&self) -> Vec<LinkEvent> {
+        self.link.lock().unwrap().journal().to_vec()
+    }
+
+    /// Alertes pas encore montrées (vidées à la lecture).
+    pub fn take_alerts(&self) -> Vec<LinkEvent> {
+        self.link.lock().unwrap().take_alerts()
+    }
+
+    /// Moment de la copie utilisée par le cache.
+    pub fn cache_taken(&self) -> i64 {
+        self.cache.read().unwrap().taken
+    }
+
+    /// À appeler régulièrement (chaque seconde suffit) : reteste la base
+    /// quand c'est dû, rafraîchit le cache, annonce la fin du cache.
+    pub async fn tick(&self) {
+        if let Some(job) = self.probe_if_due() {
+            let r = job.await;
+            self.probe_done(r);
+        }
+    }
+
+    /// Reteste la base tout de suite.
+    pub async fn retry(&self) -> LinkState {
+        let r = self.probe_job().await;
+        self.probe_done(r);
+        self.link_state()
+    }
+
+    /// Comme [`Self::tick`], mais l'essai est rendu pour tourner en fond
+    /// (la TUI ne doit pas geler pendant le délai d'une base injoignable).
+    /// Le résultat va ensuite à [`Self::probe_done`].
+    pub fn probe_if_due(
+        &self,
+    ) -> Option<impl std::future::Future<Output = Result<Snapshot>> + Send + 'static + use<>> {
+        let now = crate::cache::now();
+        let due = {
+            let mut l = self.link.lock().unwrap();
+            l.check_expiry(now);
+            l.probe_due(now)
+        };
+        due.then(|| self.probe_job())
+    }
+
+    /// Essai de la base, à lancer où l'on veut.
+    pub fn probe_job(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Snapshot>> + Send + 'static + use<> {
+        let was_online = self.link_state().is_online();
+        self.link.lock().unwrap().probed(crate::cache::now());
+        let db = self.db.clone();
+        async move {
+            let s = Snapshot::take(&db).await?;
+            if !was_online {
+                // Ouvert hors ligne : migrations peut-être pas encore passées.
+                let _ = db.migrate().await;
+            }
+            Ok(s)
+        }
+    }
+
+    /// Résultat d'un essai : cache rafraîchi et retour, ou panne.
+    pub fn probe_done(&self, r: Result<Snapshot>) {
+        match r {
+            Ok(s) => {
+                let _ = s.save(&self.cache_path, &self.keys.local);
+                *self.cache.write().unwrap() = s;
+                self.link.lock().unwrap().up(crate::cache::now());
+            }
+            Err(e) => self.went_down(&e),
+        }
+    }
+
+    fn went_down(&self, e: &Error) {
+        let reason = match e {
+            Error::Offline(r) => short_reason(r),
+            other => other.to_string(),
+        };
+        let now = crate::cache::now();
+        let mut l = self.link.lock().unwrap();
+        l.down(now, &reason);
+        l.check_expiry(now);
+    }
+
+    /// Refuse une modification quand la base est hors ligne.
+    pub fn writable(&self) -> Result<()> {
+        if self.link_state().is_online() {
+            Ok(())
+        } else {
+            Err(Error::Offline(
+                "modification impossible tant que la base est hors ligne".into(),
+            ))
+        }
+    }
+
+    /// Lecture depuis la base, ou depuis le cache si elle ne répond pas.
+    async fn read<T>(
+        &self,
+        online: impl AsyncFnOnce(&Db) -> Result<T>,
+        cached: impl FnOnce(&Snapshot) -> Result<T>,
+    ) -> Result<T> {
+        if self.link_state().is_online() {
+            match online(&self.db).await {
+                Err(e @ Error::Offline(_)) => self.went_down(&e),
+                r => return r,
+            }
+        }
+        match self.link_state() {
+            LinkState::Expired { .. } => {
+                Err(Error::Offline("base hors ligne et cache expiré".into()))
+            }
+            _ => cached(&self.cache.read().unwrap()),
+        }
+    }
+
+    /// Tous les hôtes.
+    pub async fn hosts(&self) -> Result<Vec<crate::model::Host>> {
+        self.read(async |db| db.hosts().await, |c| Ok(c.hosts.clone()))
+            .await
+    }
+
+    /// Un hôte.
+    pub async fn host(&self, id: crate::model::Id) -> Result<crate::model::Host> {
+        self.read(async |db| db.host(id).await, |c| c.host(id))
+            .await
+    }
+
+    /// Une catégorie.
+    pub async fn category(&self, id: crate::model::Id) -> Result<crate::model::Category> {
+        self.read(async |db| db.category(id).await, |c| c.category(id))
+            .await
+    }
+
+    /// Tous les identifiants (secrets chiffrés).
+    pub async fn credentials(&self) -> Result<Vec<crate::model::Credential>> {
+        self.read(
+            async |db| db.credentials().await,
+            |c| Ok(c.credentials.clone()),
+        )
+        .await
+    }
+
+    /// Un identifiant.
+    pub async fn credential(&self, id: crate::model::Id) -> Result<crate::model::Credential> {
+        self.read(async |db| db.credential(id).await, |c| c.credential(id))
+            .await
+    }
+
+    /// Toutes les clés SSH (parties privées chiffrées).
+    pub async fn ssh_keys(&self) -> Result<Vec<crate::model::SshKey>> {
+        self.read(async |db| db.ssh_keys().await, |c| Ok(c.ssh_keys.clone()))
+            .await
+    }
+
+    /// Une clé SSH.
+    pub async fn ssh_key(&self, id: crate::model::Id) -> Result<crate::model::SshKey> {
+        self.read(async |db| db.ssh_key(id).await, |c| c.ssh_key(id))
+            .await
+    }
+
+    /// Retient une empreinte au premier contact ; hors ligne, elle reste
+    /// dans le cache jusqu'au retour de la base.
+    async fn trust(&self, host_id: crate::model::Id, key: &crate::ssh::HostKey) -> Result<()> {
+        if self.link_state().is_online() {
+            match self
+                .db
+                .trust_host_key(host_id, &key.key_type, &key.fingerprint)
+                .await
+            {
+                Err(e @ Error::Offline(_)) => self.went_down(&e),
+                r => return r,
+            }
+        }
+        self.cache
+            .write()
+            .unwrap()
+            .trust(host_id, &key.key_type, &key.fingerprint);
+        Ok(())
     }
 
     /// Clé du coffre de la base.
@@ -116,8 +375,14 @@ impl Workspace {
 
     /// Arbre des catégories et des hôtes.
     pub async fn tree(&self) -> Result<Tree> {
-        let (cats, hosts) = tokio::try_join!(self.db.categories(), self.db.hosts())?;
-        Ok(Tree::build(&cats, &hosts))
+        self.read(
+            async |db| {
+                let (cats, hosts) = tokio::try_join!(db.categories(), db.hosts())?;
+                Ok(Tree::build(&cats, &hosts))
+            },
+            |c| Ok(Tree::build(&c.categories, &c.hosts)),
+        )
+        .await
     }
 
     /// Paramètres de connexion SSH d'un hôte : la clé SSH d'abord, puis le
@@ -129,11 +394,11 @@ impl Workspace {
         let mut user = "root".to_owned();
         if let Some(id) = host.ssh_key_id {
             auth.push(Auth::Key(
-                self.db.ssh_key(id).await?.private_key(&self.keys.db)?,
+                self.ssh_key(id).await?.private_key(&self.keys.db)?,
             ));
         }
         if let Some(id) = host.credential_id {
-            let c = self.db.credential(id).await?;
+            let c = self.credential(id).await?;
             auth.push(Auth::Password(c.secret(&self.keys.db)?));
             user = c.username;
         }
@@ -164,9 +429,7 @@ impl Workspace {
         let known = self.known_keys(host.id).await?;
         let (shell, key) = crate::ssh::open_shell(&target, &known, cols, rows).await?;
         if known.is_empty() {
-            self.db
-                .trust_host_key(host.id, &key.key_type, &key.fingerprint)
-                .await?;
+            self.trust(host.id, &key).await?;
             return Ok((shell, Some(key)));
         }
         Ok((shell, None))
@@ -182,9 +445,7 @@ impl Workspace {
         let known = self.known_keys(host.id).await?;
         let (sftp, key) = crate::sftp::open(&target, &known).await?;
         if known.is_empty() {
-            self.db
-                .trust_host_key(host.id, &key.key_type, &key.fingerprint)
-                .await?;
+            self.trust(host.id, &key).await?;
             return Ok((sftp, Some(key)));
         }
         Ok((sftp, None))
@@ -208,8 +469,12 @@ impl Workspace {
         Ok(async move {
             let (m, key) = crate::metrics::collect(&target, &known, kind).await?;
             if known.is_empty() {
-                db.trust_host_key(id, &key.key_type, &key.fingerprint)
-                    .await?;
+                // Hors ligne, l'empreinte sera retenue à la prochaine
+                // connexion interactive.
+                match db.trust_host_key(id, &key.key_type, &key.fingerprint).await {
+                    Err(Error::Offline(_)) | Ok(()) => {}
+                    Err(e) => return Err(e),
+                }
             }
             Ok(m)
         })
@@ -291,8 +556,10 @@ impl Workspace {
 
     async fn known_keys(&self, host_id: crate::model::Id) -> Result<Vec<crate::ssh::HostKey>> {
         Ok(self
-            .db
-            .known_hosts(host_id)
+            .read(
+                async |db| db.known_hosts(host_id).await,
+                |c| Ok(c.known_hosts(host_id)),
+            )
             .await?
             .into_iter()
             .map(|k| crate::ssh::HostKey {
@@ -304,14 +571,12 @@ impl Workspace {
 
     /// Trouve un hôte par nom exact, sinon par début de nom s'il est unique.
     pub async fn find_host(&self, name: &str) -> Result<crate::model::Host> {
-        if let Ok(h) = self.db.host_by_name(name).await {
-            return Ok(h);
+        let hosts = self.hosts().await?;
+        if let Some(h) = hosts.iter().find(|h| h.name.eq_ignore_ascii_case(name)) {
+            return Ok(h.clone());
         }
         let lower = name.to_lowercase();
-        let found: Vec<_> = self
-            .db
-            .hosts()
-            .await?
+        let found: Vec<_> = hosts
             .into_iter()
             .filter(|h| h.name.to_lowercase().starts_with(&lower))
             .collect();
@@ -332,7 +597,7 @@ impl Workspace {
 
 /// Monte le tunnel s'il est activé, puis se connecte à MariaDB (à travers
 /// le tunnel si son adresse est dans AllowedIPs).
-async fn connect(config: &Config, local: &MasterKey) -> Result<(Db, Option<Tunnel>)> {
+async fn connect(config: &Config, local: &MasterKey) -> Result<(Result<Db>, Option<Tunnel>)> {
     let tunnel = if config.tunnel.enabled {
         let key = config.wg_private_key(local)?;
         Some(Tunnel::start(Settings::from_config(&config.tunnel, &key).await?).await?)
@@ -342,8 +607,22 @@ async fn connect(config: &Config, local: &MasterKey) -> Result<(Db, Option<Tunne
     let d = &config.database;
     let password = config.db_password(local)?;
     let (host, port) = route(tunnel.as_ref(), &d.host, d.port).await?;
-    let db = Db::connect(&host, port, &d.user, &password, &d.name).await?;
+    let db = Db::connect(&host, port, &d.user, &password, &d.name).await;
     Ok((db, tunnel))
+}
+
+/// Cause courte d'une panne, pour les alertes.
+fn short_reason(raw: &str) -> String {
+    let l = raw.to_lowercase();
+    if l.contains("timed out") {
+        "délai dépassé".into()
+    } else if l.contains("refused") {
+        "connexion refusée".into()
+    } else if l.contains("reset") || l.contains("broken pipe") || l.contains("unexpected eof") {
+        "connexion coupée".into()
+    } else {
+        raw.chars().take(80).collect()
+    }
 }
 
 /// Adresse à utiliser pour joindre `address:port` : un port local relayé
@@ -585,5 +864,154 @@ mod tests {
         host.address = "localhost".into();
         assert_eq!(ws.ssh_target(&host).await.unwrap().address, "localhost");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Hors ligne : lectures depuis le cache, écritures refusées, journal,
+    /// expiration, retour ; lancement hors ligne avec un cache récent.
+    #[tokio::test]
+    async fn mode_hors_ligne() {
+        use crate::cache::{EventKind, Link, LinkState, Snapshot};
+        let dir = testing::temp_dir("ws-offline");
+        let Some(path) = testing::test_config(&dir, "maitre").await else {
+            return;
+        };
+        let ws = Workspace::open(&path, "maitre").await.unwrap();
+        let srv = testing::ssh_server().await;
+        let key = ws.key().clone();
+        let cred = ws
+            .db
+            .create_credential(&key, "c", testing::SSH_USER, testing::SSH_PASSWORD)
+            .await
+            .unwrap();
+        let cat = ws.db.create_category(None, "Prod").await.unwrap();
+        let host = ws
+            .db
+            .create_host(&NewHost {
+                name: "srv".into(),
+                address: "127.0.0.1".into(),
+                port: srv.port,
+                category_id: Some(cat.id),
+                credential_id: Some(cred),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(ws.link_state().is_online());
+        assert_eq!(ws.next_probe(), None);
+        ws.writable().unwrap();
+        // Rafraîchissement : la copie contient le nouvel hôte.
+        ws.tick().await;
+        ws.retry().await;
+        assert_eq!(ws.cache.read().unwrap().hosts.len(), 1);
+        assert!(ws.cache_taken() > 0);
+        assert!(ws.take_alerts().is_empty());
+        assert!(Snapshot::path(&path).exists());
+
+        // La base tombe : bascule sur le cache à la première lecture.
+        ws.db.close().await;
+        let tree = ws.tree().await.unwrap();
+        assert!(!tree.rows().is_empty());
+        assert!(matches!(ws.link_state(), LinkState::Cached { .. }));
+        assert!(ws.next_probe().is_some());
+        let alerts = ws.take_alerts();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].kind, EventKind::Down);
+        assert!(ws.take_alerts().is_empty());
+        assert!(matches!(ws.writable(), Err(Error::Offline(_))));
+        assert_eq!(ws.hosts().await.unwrap().len(), 1);
+        assert_eq!(ws.host(host.id).await.unwrap().name, "srv");
+        assert_eq!(ws.category(cat.id).await.unwrap().name, "Prod");
+        assert_eq!(ws.credentials().await.unwrap().len(), 1);
+        assert_eq!(
+            ws.credential(cred).await.unwrap().username,
+            testing::SSH_USER
+        );
+        assert!(ws.ssh_keys().await.unwrap().is_empty());
+        assert!(ws.ssh_key(99).await.is_err());
+        assert_eq!(ws.find_host("SR").await.unwrap().id, host.id);
+        // Connexion depuis le cache ; l'empreinte apprise reste en cache.
+        let (shell, first) = ws.open_shell(&host, 80, 24).await.unwrap();
+        assert!(first.is_some());
+        drop(shell);
+        assert_eq!(ws.cache.read().unwrap().known_hosts(host.id).len(), 1);
+        let (_, again) = ws.open_shell(&host, 80, 24).await.unwrap();
+        assert!(again.is_none());
+        let m = ws.metrics_job(&host).await.unwrap();
+        let _ = m.await;
+        // Un nouvel essai échoue : pas de seconde alerte.
+        assert!(matches!(ws.retry().await, LinkState::Cached { .. }));
+        assert!(ws.take_alerts().is_empty());
+        // Cache expiré : plus rien n'est lisible.
+        let now = crate::cache::now();
+        *ws.link.lock().unwrap() = Link::offline(now, now - CACHE_TTL - 1, "x");
+        ws.tick().await;
+        assert!(matches!(ws.link_state(), LinkState::Expired { .. }));
+        assert!(matches!(ws.tree().await, Err(Error::Offline(_))));
+        assert!(!ws.link_journal().is_empty());
+
+        // Lancement hors ligne : base injoignable, cache récent.
+        let mut cfg = Config::load(&path).unwrap();
+        cfg.database.port = 1;
+        cfg.save(&path).unwrap();
+        let off = Workspace::open(&path, "maitre").await.unwrap();
+        assert!(matches!(off.link_state(), LinkState::Cached { .. }));
+        assert!(!off.tree().await.unwrap().rows().is_empty());
+        assert!(matches!(
+            Workspace::open(&path, "faux").await,
+            Err(Error::BadPassword)
+        ));
+        drop(off);
+        // Cache trop vieux, puis absent : le lancement échoue clairement.
+        let mut old = Snapshot::load(&Snapshot::path(&path), ws.local_key()).unwrap();
+        old.taken -= CACHE_TTL;
+        old.save(&Snapshot::path(&path), ws.local_key()).unwrap();
+        let e = Workspace::open(&path, "maitre").await.unwrap_err();
+        assert!(e.to_string().contains("trop ancien"), "{e}");
+        old.vault_meta = None;
+        old.taken = crate::cache::now();
+        old.save(&Snapshot::path(&path), ws.local_key()).unwrap();
+        let e = Workspace::open(&path, "maitre").await.unwrap_err();
+        assert!(e.to_string().contains("sans coffre"), "{e}");
+        std::fs::remove_file(Snapshot::path(&path)).unwrap();
+        let e = Workspace::open(&path, "maitre").await.unwrap_err();
+        assert!(e.to_string().contains("aucun cache"), "{e}");
+    }
+
+    /// Retour de la base après une panne : alerte et cache resynchronisé.
+    #[tokio::test]
+    async fn retour_de_la_base() {
+        use crate::cache::EventKind;
+        let dir = testing::temp_dir("ws-retour");
+        let Some(path) = testing::test_config(&dir, "maitre").await else {
+            return;
+        };
+        let ws = Workspace::open(&path, "maitre").await.unwrap();
+        ws.went_down(&Error::Offline("pool timed out".into()));
+        ws.went_down(&Error::Db("autre".into()));
+        assert!(!ws.link_state().is_online());
+        // Écriture hors ligne : l'empreinte part dans le cache.
+        let k = crate::ssh::HostKey {
+            key_type: "ssh-ed25519".into(),
+            fingerprint: "SHA256:x".into(),
+        };
+        ws.trust(42, &k).await.unwrap();
+        assert!(ws.retry().await.is_online());
+        let kinds: Vec<_> = ws.take_alerts().iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [EventKind::Down, EventKind::Back]);
+        assert!(ws.link_journal()[0].message.contains("délai dépassé"));
+    }
+
+    #[test]
+    fn causes_courtes() {
+        assert_eq!(
+            short_reason("pool timed out while waiting"),
+            "délai dépassé"
+        );
+        assert_eq!(
+            short_reason("Connection refused (os error 111)"),
+            "connexion refusée"
+        );
+        assert_eq!(short_reason("connection reset by peer"), "connexion coupée");
+        assert_eq!(short_reason("autre chose"), "autre chose");
     }
 }
