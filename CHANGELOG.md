@@ -12,6 +12,7 @@ Chaque ligne suit le format `X) partie - description;` :
 
 ```diff
 ~) tui - le terminal SSH répond aux requêtes de l'hôte (position du curseur, état, attributs) : RouterOS active ses couleurs;
+~) ssh - la méthode d'authentification qui a marché est essayée d'abord : moins d'échecs journalisés sur l'hôte, plus de blocage anti-bruteforce (Connection refused);
 ```
 
 ## v1.1.0 (18/12/2026)

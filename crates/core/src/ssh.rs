@@ -199,6 +199,40 @@ pub fn preferred() -> russh::Preferred {
     }
 }
 
+/// Méthode d'authentification qui a marché pour chaque `user@hôte:port`,
+/// le temps que l'appli tourne. Elle est essayée d'abord aux connexions
+/// suivantes : chaque échec (une clé refusée avant le bon mot de passe) est
+/// journalisé par l'hôte, et les protections anti-bruteforce (RouterOS,
+/// fail2ban) finissent par bloquer l'adresse après quelques relevés.
+static AUTH_MEMO: std::sync::LazyLock<Mutex<std::collections::HashMap<String, bool>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn is_key(a: &Auth) -> bool {
+    matches!(a, Auth::Key(_))
+}
+
+/// Les méthodes, celle qui a marché la dernière fois en tête.
+fn ordered_auth<'a>(memo_key: &str, auth: &'a [Auth]) -> Vec<&'a Auth> {
+    let mut v: Vec<&Auth> = auth.iter().collect();
+    let known = AUTH_MEMO
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(memo_key)
+        .copied();
+    if let Some(key_first) = known {
+        // Tri stable : l'ordre de la fiche est gardé pour le reste.
+        v.sort_by_key(|a| is_key(a) != key_first);
+    }
+    v
+}
+
+fn remember_auth(memo_key: String, auth: &Auth) {
+    AUTH_MEMO
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(memo_key, is_key(auth));
+}
+
 pub(crate) async fn connect(
     target: &Target,
     known: &[HostKey],
@@ -237,7 +271,8 @@ pub(crate) async fn connect(
 
     let mut session = session;
     let mut authenticated = false;
-    for auth in &target.auth {
+    let memo_key = format!("{}@{}:{}", target.user, target.address, target.port);
+    for auth in ordered_auth(&memo_key, &target.auth) {
         let res = match auth {
             Auth::Password(pw) => session
                 .authenticate_password(&target.user, pw.as_str())
@@ -261,6 +296,7 @@ pub(crate) async fn connect(
             }
         };
         if res.success() {
+            remember_auth(memo_key, auth);
             authenticated = true;
             break;
         }
