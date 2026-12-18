@@ -120,6 +120,8 @@ pub struct Form {
     pub fields: Vec<Field>,
     pub focus: usize,
     pub error: Option<String>,
+    /// Ligne d'information sous les champs.
+    pub note: Option<String>,
 }
 
 /// Mode courant de l'interface.
@@ -534,10 +536,7 @@ impl App {
         let onoff = vec!["désactivé".to_owned(), "activé".to_owned()];
         Form {
             kind: FormKind::Settings,
-            title: match self.ws.wg_public_key() {
-                Some(pk) => format!(" Réglages · clé publique WireGuard : {pk} "),
-                None => " Réglages ".into(),
-            },
+            title: " Réglages ".into(),
             fields: vec![
                 Field::choice(
                     "Tunnel WG",
@@ -558,6 +557,10 @@ impl App {
             ],
             focus: 0,
             error: None,
+            note: self
+                .ws
+                .wg_public_key()
+                .map(|pk| format!("Clé publique (à déclarer chez le pair) :\n{pk}")),
         }
     }
 
@@ -663,6 +666,7 @@ impl App {
             ],
             focus: 0,
             error: None,
+            note: None,
         }
     }
 
