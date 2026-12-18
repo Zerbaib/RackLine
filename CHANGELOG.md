@@ -8,7 +8,7 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
-## v1.2.0 (en cours)
+## v1.2.3 (18/12/2026)
 
 ```diff
 ~) tui - le terminal SSH répond aux requêtes de l'hôte (position du curseur, état, attributs) : RouterOS active ses couleurs;
