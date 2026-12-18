@@ -137,4 +137,11 @@ Chaque ligne suit le format `X) partie - description;` :
 +) ci - workflow Release : à chaque tag vX.Y.Z, binaires Linux et Windows publiés avec leurs empreintes SHA256;
 +) ci - vérification que le tag correspond aux versions de Cargo.toml et tauri.conf.json, note de version tirée du CHANGELOG;
 ~) gui - paquets activés : deb, rpm, AppImage et installeur Windows (NSIS);
++) sauvegarde - fichier .rlbak chiffré avec son propre mot de passe (Argon2id + XChaCha20-Poly1305), indépendant de la base;
++) sauvegarde - contenu au choix : hôtes et catégories, identifiants, clés SSH, empreintes, profils WireGuard;
++) sauvegarde - aperçu avant restauration (date, origine, contenu, changements), mode fusionner ou remplacer tout;
++) sauvegarde - secrets rechiffrés avec la clé du coffre de destination, liens rattachés par nom;
++) tui - touche B : export et restauration de sauvegarde;
++) gui - bouton « ⇪ Sauvegarde » : export et restauration côte à côte;
+~) tui - les formulaires s'élargissent selon leur contenu;
 ```

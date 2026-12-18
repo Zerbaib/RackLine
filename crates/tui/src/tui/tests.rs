@@ -1775,3 +1775,177 @@ async fn commande_groupee_categorie() {
     press(&mut app, &[k(KeyCode::Char('x'))]).await;
     assert!(draw(&app).contains("…"));
 }
+
+fn form_note(app: &App) -> String {
+    match &app.mode {
+        Mode::Form(f) => f.note.clone().unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn form_error(app: &App) -> String {
+    match &app.mode {
+        Mode::Form(f) => f.error.clone().unwrap_or_default(),
+        other => panic!("pas de formulaire : {other:?}"),
+    }
+}
+
+/// Remplace le champ `idx` par `value` (texte ou secret).
+async fn fill(app: &mut App, idx: usize, value: &str) {
+    if let Mode::Form(f) = &mut app.mode {
+        f.focus = idx;
+    }
+    press(app, &[ctrl('u')]).await;
+    typ(app, value).await;
+}
+
+#[tokio::test]
+async fn sauvegarde_export_et_restauration() {
+    let Some(mut app) = app().await else { return };
+    app.ws
+        .db
+        .create_host(&rackline_core::model::NewHost {
+            name: "sauve1".into(),
+            address: "10.9.9.9".into(),
+            port: 22,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    app.reload().await.unwrap();
+    let dir = testing::temp_dir("tui-rlbak");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("s.rlbak").display().to_string();
+
+    // Export : formulaire, erreurs, puis fichier écrit.
+    press(&mut app, &[k(KeyCode::Char('B'))]).await;
+    let screen = draw(&app);
+    assert!(
+        screen.contains("Exporter une sauvegarde") && screen.contains("hôtes et catégories"),
+        "{screen}"
+    );
+    fill(&mut app, 1, "").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(form_error(&app).contains("à choisir"));
+    fill(&mut app, 1, &file).await;
+    fill(&mut app, 7, "sauvegarde-ok").await;
+    fill(&mut app, 8, "autre").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(form_error(&app).contains("diffèrent"));
+    fill(&mut app, 7, "court").await;
+    fill(&mut app, 8, "court").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(form_error(&app).contains("trop court"));
+    // Tout décoché : rien à sauvegarder.
+    for i in 2..=6 {
+        if let Mode::Form(f) = &mut app.mode {
+            f.focus = i;
+        }
+        press(&mut app, &[k(KeyCode::Char(' '))]).await;
+    }
+    assert!(matches!(&app.mode, Mode::Form(f) if f.fields[2].value == "☐ non"));
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(form_error(&app).contains("rien à sauvegarder"));
+    // Hôtes seulement.
+    if let Mode::Form(f) = &mut app.mode {
+        f.focus = 2;
+    }
+    press(&mut app, &[k(KeyCode::Left)]).await;
+    fill(&mut app, 7, "sauvegarde-ok").await;
+    fill(&mut app, 8, "sauvegarde-ok").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(app.mode, Mode::Normal), "{:?}", app.mode);
+    status_has(&app, "Sauvegarde enregistrée");
+    assert!(std::path::Path::new(&file).exists());
+
+    // Restauration : la bascule Action change de formulaire.
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('B')),
+            k(KeyCode::BackTab),
+            k(KeyCode::Right),
+        ],
+    )
+    .await;
+    assert!(draw(&app).contains("Restaurer une sauvegarde"));
+    fill(&mut app, 1, "").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(form_error(&app).contains("à choisir"));
+    fill(&mut app, 1, &file).await;
+    fill(&mut app, 2, "mauvais-mdp").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(
+        form_error(&app).contains("incorrect"),
+        "{}",
+        form_error(&app)
+    );
+    fill(&mut app, 2, "sauvegarde-ok").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    let note = form_note(&app);
+    assert!(
+        note.contains("✓ sauvegarde du") && note.contains("déjà présent"),
+        "{note}"
+    );
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(app.mode, Mode::Normal));
+    status_has(&app, "Restauration terminée");
+
+    // Remplacer tout : l'hôte supprimé entre-temps revient.
+    let h = app.ws.db.host_by_name("sauve1").await.unwrap();
+    app.ws.db.delete_host(h.id).await.unwrap();
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('B')),
+            k(KeyCode::BackTab),
+            k(KeyCode::Right),
+        ],
+    )
+    .await;
+    fill(&mut app, 1, &file).await;
+    fill(&mut app, 2, "sauvegarde-ok").await;
+    if let Mode::Form(f) = &mut app.mode {
+        f.focus = 3;
+    }
+    press(&mut app, &[k(KeyCode::Right), k(KeyCode::Enter)]).await;
+    assert!(form_note(&app).contains("+ "), "{}", form_note(&app));
+    // Échap abandonne l'aperçu.
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+    assert!(app.pending_restore.is_none());
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('B')),
+            k(KeyCode::BackTab),
+            k(KeyCode::Right),
+        ],
+    )
+    .await;
+    fill(&mut app, 1, &file).await;
+    fill(&mut app, 2, "sauvegarde-ok").await;
+    if let Mode::Form(f) = &mut app.mode {
+        f.focus = 3;
+    }
+    press(
+        &mut app,
+        &[k(KeyCode::Right), k(KeyCode::Enter), k(KeyCode::Enter)],
+    )
+    .await;
+    status_has(&app, "Restauration terminée");
+    assert!(app.ws.db.host_by_name("sauve1").await.is_ok());
+
+    // Retour à l'export depuis la restauration.
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('B')),
+            k(KeyCode::BackTab),
+            k(KeyCode::Right),
+        ],
+    )
+    .await;
+    press(&mut app, &[k(KeyCode::BackTab), k(KeyCode::Right)]).await;
+    assert!(draw(&app).contains("Exporter une sauvegarde"));
+    let _ = std::fs::remove_dir_all(dir);
+}

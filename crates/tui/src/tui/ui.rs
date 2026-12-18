@@ -122,7 +122,7 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
         Span::styled("🔓 coffre ouvert ", Style::default().fg(WARN)),
         Span::styled("│ ", Style::default().fg(PANEL)),
         Span::styled(
-            "? aide  / rechercher  h ce poste  v coffre  S réglages  L verrouiller",
+            "? aide  / rechercher  h ce poste  v coffre  S réglages  B sauvegarde  L verrouiller",
             Style::default().fg(MUTED),
         ),
     ]);
@@ -765,8 +765,6 @@ fn draw_form(f: &mut Frame, form: &super::app::Form) {
         .as_ref()
         .map_or(0, |n| n.lines().count() as u16 + 1);
     let h = form.fields.len() as u16 + 6 + note_lines;
-    let area = centered(f.area(), 64, h);
-    f.render_widget(Clear, area);
     let mut lines = Vec::new();
     for (i, field) in form.fields.iter().enumerate() {
         let focused = i == form.focus;
@@ -818,11 +816,23 @@ fn draw_form(f: &mut Frame, form: &super::app::Form) {
             Style::default().fg(Color::Red),
         )));
     } else {
-        lines.push(Line::from(Span::styled(
-            "Tab champ suivant  ←/→ choix  ↵ enregistrer  Échap annuler",
-            Style::default().fg(MUTED),
-        )));
+        let hint = match form.kind {
+            super::app::FormKind::Backup => {
+                "Tab champ suivant  ←/→ espace choix  ↵ valider  Échap annuler"
+            }
+            _ => "Tab champ suivant  ←/→ choix  ↵ enregistrer  Échap annuler",
+        };
+        lines.push(Line::from(Span::styled(hint, Style::default().fg(MUTED))));
     }
+    // Assez large pour la plus longue ligne (notes de la sauvegarde…).
+    let w = lines
+        .iter()
+        .map(|l| l.width() as u16 + 4)
+        .max()
+        .unwrap_or(0);
+    let w = w.clamp(64, f.area().width.saturating_sub(4).max(64));
+    let area = centered(f.area(), w, h);
+    f.render_widget(Clear, area);
     f.render_widget(Paragraph::new(lines).block(block(form.title.trim())), area);
 }
 
@@ -841,7 +851,7 @@ fn draw_confirm(f: &mut Frame, q: &str) {
 }
 
 fn draw_help(f: &mut Frame) {
-    let area = centered(f.area(), 58, 25);
+    let area = centered(f.area(), 58, 27);
     f.render_widget(Clear, area);
     let keys = [
         ("↑/↓ j/k", "se déplacer"),
@@ -863,6 +873,7 @@ fn draw_help(f: &mut Frame) {
         ("[ / ]", "monter / descendre la catégorie"),
         ("v", "coffre : identifiants et clés SSH"),
         ("S", "réglages : tunnel WireGuard, verrouillage"),
+        ("B", "sauvegarde chiffrée : exporter, restaurer"),
         ("I", "importer des hôtes (~/.ssh/config, mRemoteNG)"),
         ("F5", "recharger depuis la base"),
         ("m", "relever les métriques de l'hôte"),

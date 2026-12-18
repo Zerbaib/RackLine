@@ -27,6 +27,8 @@
 | Vue divisée : deux sessions côte à côte (TUI et GUI) | ✅ |
 | `rl status` : état et usage de toutes les machines en direct, comme `top` | ✅ |
 | Commandes groupées : une commande sur plusieurs machines en parallèle (TUI et GUI) | ✅ |
+| Sauvegarde chiffrée `.rlbak` : export et restauration (fusion ou remplacement) | ✅ |
+| Releases automatiques : binaires et paquets Linux et Windows à chaque tag | ✅ |
 
 Hôtes pris en charge : Linux (Debian, Ubuntu, AlmaLinux…), Proxmox, MikroTik RouterOS, Cisco IOS, SwOS.
 
@@ -127,6 +129,7 @@ Arbre des hôtes à gauche, onglets et fiche de l'hôte à droite, barre d'état
 | `v` | Coffre : identifiants et clés SSH |
 | `S` | Réglages : tunnel WireGuard, délai de verrouillage |
 | `I` | Importer des hôtes (`~/.ssh/config`, mRemoteNG) |
+| `B` | Sauvegarde chiffrée : exporter, restaurer |
 | `F5` | Recharger depuis la base |
 | `m` | Relever les métriques de l'hôte |
 | `L` | Verrouiller le coffre |
@@ -263,6 +266,29 @@ Une même commande lancée sur plusieurs machines à la fois, par SSH, avec l'ut
 | `Échap` / `w` | fermer l'onglet de résultats |
 
 Dans la GUI, chaque hôte et chaque catégorie a une case à cocher ; le cadre « N machines cochées » propose « ⚡ Lancer une commande… » et « Tout décocher ».
+
+## Sauvegarde chiffrée
+
+Toute la configuration du parc tient dans un fichier `.rlbak`, chiffré avec un mot de passe propre à la sauvegarde. Il ne dépend ni de la base ni du mot de passe maître : il se restaure sur une autre installation, avec une autre base. Touche `B` dans la TUI, bouton « ⇪ Sauvegarde » dans la GUI.
+
+| TUI | GUI |
+|---|---|
+| ![Export, TUI](docs/captures/sauvegarde-tui-export.png) | ![Sauvegarde, GUI](docs/captures/sauvegarde-gui.png) |
+
+**Exporter**
+
+- Contenu au choix : hôtes et catégories, identifiants, clés SSH, empreintes connues, profils WireGuard.
+- Mot de passe de 8 caractères au moins, saisi deux fois. Clé dérivée avec Argon2id (64 Mio, 3 passes), contenu chiffré avec XChaCha20-Poly1305 ; l'en-tête (sel, paramètres) est authentifié avec le reste.
+- Fichier proposé : `rackline-sauvegarde-AAAA-MM-JJ.rlbak` dans le dossier de téléchargement. Un fichier existant n'est jamais écrasé ; sous Linux, le fichier n'est lisible que par son propriétaire.
+
+**Restaurer**
+
+![Restauration, TUI](docs/captures/sauvegarde-tui-restauration.png)
+
+- Le fichier et son mot de passe affichent d'abord la date, la machine d'origine, le contenu et un aperçu de ce qui va changer. Rien n'est écrit avant la confirmation (second `↵` dans la TUI, bouton « Restaurer » dans la GUI).
+- **Fusionner** : ajoute ce qui manque et garde l'existant tel quel. Un hôte, un identifiant, une clé ou un profil déjà présent sous le même nom est laissé de côté ; une catégorie de même nom sous le même parent est réutilisée.
+- **Remplacer tout** : pour chaque sorte d'éléments présente dans la sauvegarde, l'existant est d'abord effacé, puis la sauvegarde est restaurée.
+- Les secrets sont rechiffrés avec la clé du coffre de la base de destination. Les liens d'un hôte (identifiant, clé SSH, profil WireGuard) passent par les noms : un hôte restauré se rattache aussi à un identifiant déjà présent.
 
 ## Ce poste
 
@@ -411,4 +437,5 @@ La TUI est testée sur un terminal virtuel (`ratatui::backend::TestBackend`) ave
 - Le coffre se verrouille après X minutes d'inactivité ou avec `L` ; la clé est alors effacée de la mémoire. Il faut le déverrouiller pour tout : liste des hôtes comme nouvelles connexions. Les sessions SSH déjà ouvertes restent actives.
 - Le fichier local ne garde le mot de passe MariaDB et la clé WireGuard que chiffrés, avec son propre sel.
 - Empreintes SSH vérifiées à chaque connexion (premier contact enregistré, changement de clé bloqué).
+- Sauvegardes `.rlbak` entièrement chiffrées avec leur propre mot de passe (Argon2id + XChaCha20-Poly1305) : les secrets n'y sont jamais en clair.
 - Aucun secret en clair dans le code, les logs ou la base.

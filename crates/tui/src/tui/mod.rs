@@ -4,6 +4,7 @@
 //! de l'hôte à droite, barre d'état en bas.
 
 mod app;
+mod backup;
 mod batch;
 mod files;
 pub mod status;
@@ -379,6 +380,30 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
                 _ => Mode::Vault { selected },
             }
         }
+        Mode::Form(mut form) if form.kind == FormKind::Backup => {
+            let action = form.fields[0].value.clone();
+            match form_key(&mut form, k) {
+                FormAction::Cancel => {
+                    app.pending_restore = None;
+                    Mode::Normal
+                }
+                FormAction::Stay if form.fields[0].value != action => {
+                    Mode::Form(app.backup_form(form.fields[0].value == "exporter").await)
+                }
+                FormAction::Stay => Mode::Form(form),
+                FormAction::Submit => match app.backup_submit(&mut form).await {
+                    Ok(Some(msg)) => {
+                        app.status = msg;
+                        Mode::Normal
+                    }
+                    Ok(None) => Mode::Form(form),
+                    Err(e) => {
+                        form.error = Some(e);
+                        Mode::Form(form)
+                    }
+                },
+            }
+        }
         Mode::Form(mut form) => match form_key(&mut form, k) {
             FormAction::Cancel => Mode::Normal,
             FormAction::Stay => Mode::Form(form),
@@ -440,7 +465,7 @@ fn form_key(form: &mut Form, k: KeyEvent) -> FormAction {
         KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % n,
         KeyCode::BackTab | KeyCode::Up => form.focus = (form.focus + n - 1) % n,
         KeyCode::Left if field.choices.is_some() => field.cycle(-1),
-        KeyCode::Right if field.choices.is_some() => field.cycle(1),
+        KeyCode::Right | KeyCode::Char(' ') if field.choices.is_some() => field.cycle(1),
         KeyCode::Backspace if field.choices.is_none() => {
             field.value.pop();
         }
@@ -521,6 +546,7 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
         KeyCode::Char('v') => app.mode = Mode::Vault { selected: 0 },
         KeyCode::Char('S') => app.mode = Mode::Form(app.settings_form()),
         KeyCode::Char('I') => app.mode = Mode::Form(app.import_form()),
+        KeyCode::Char('B') => app.mode = Mode::Form(app.backup_form(true).await),
         KeyCode::Char('[') | KeyCode::Char(']') => {
             if let Some(Item::Category { id, .. }) = app.selected_item().cloned() {
                 let delta = if k.code == KeyCode::Char('[') { -1 } else { 1 };
