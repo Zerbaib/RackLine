@@ -148,3 +148,49 @@ fn acceptation_des_cles() {
     assert!(key_accepted(&[k("b"), k("a")], &k("a")));
     assert!(!key_accepted(&[k("b")], &k("a")));
 }
+
+/// Équipements qui ne proposent pas chacha20-poly1305 ni curve25519 :
+/// AES-CTR, AES-GCM, AES-CBC, HMAC-SHA1, Diffie-Hellman et ECDH.
+#[tokio::test]
+async fn chiffrements_des_equipements_anciens() {
+    use russh::{Preferred, cipher, kex, mac};
+    use std::borrow::Cow;
+    let cases = [
+        (cipher::AES_256_CTR, mac::HMAC_SHA256, kex::DH_G14_SHA256),
+        (cipher::AES_128_CTR, mac::HMAC_SHA1, kex::DH_G14_SHA1),
+        (
+            cipher::AES_256_GCM,
+            mac::HMAC_SHA256,
+            kex::ECDH_SHA2_NISTP256,
+        ),
+        (cipher::AES_128_GCM, mac::HMAC_SHA512, kex::DH_GEX_SHA256),
+        (cipher::AES_256_CBC, mac::HMAC_SHA1, kex::DH_G1_SHA1),
+        (
+            cipher::AES_192_CTR,
+            mac::HMAC_SHA1_ETM,
+            kex::ECDH_SHA2_NISTP384,
+        ),
+    ];
+    for (c, m, k) in cases {
+        let srv = testing::ssh_server_with(Preferred {
+            kex: Cow::Owned(vec![k, kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER]),
+            cipher: Cow::Owned(vec![c]),
+            mac: Cow::Owned(vec![m]),
+            ..Preferred::default()
+        })
+        .await;
+        let t = target(srv.port, vec![pw(SSH_PASSWORD)]);
+        let mut out = String::new();
+        let (code, key) = run(&t, &[], "echo ok", Duration::from_secs(10), |s| {
+            out.push_str(&s)
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{c:?} {m:?} {k:?} : {e}"));
+        assert_eq!((code, out.as_str()), (Some(0), "ok\n"), "{c:?} {m:?} {k:?}");
+        assert_eq!(key, srv.host_key);
+    }
+    // Les algorithmes modernes restent en tête.
+    let p = preferred();
+    assert_eq!(p.cipher[0], russh::cipher::CHACHA20_POLY1305);
+    assert_eq!(p.kex[0], russh::kex::CURVE25519);
+}

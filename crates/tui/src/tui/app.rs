@@ -714,7 +714,7 @@ impl App {
         }
         Some(Form {
             kind: FormKind::Batch,
-            title: format!(" ⚡ Lancer une commande sur {} machine(s) ", targets.len()),
+            title: format!(" » Lancer une commande sur {} machine(s) ", targets.len()),
             fields: vec![
                 Field::text("Commande", self.last_command.clone()),
                 Field::choice(

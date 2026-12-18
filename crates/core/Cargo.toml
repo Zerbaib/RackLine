@@ -23,7 +23,21 @@ zeroize = { version = "1.9.2", features = ["derive"] }
 hex = "0.4.3"
 getrandom = "0.4.4"
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network", "component"] }
-russh = { version = "0.66", default-features = false, features = ["ring", "rsa", "flate2"] }
+# Chiffrements et échanges de clés anciens compris (AES CTR/GCM/CBC, HMAC-SHA1,
+# Diffie-Hellman, ECDH) : routeurs et équipements qui ne proposent pas
+# chacha20-poly1305. Les algorithmes modernes restent préférés (ssh::preferred).
+russh = { version = "0.66", default-features = false, features = [
+    "ring",
+    "rsa",
+    "flate2",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "cipher-aes-cbc",
+    "hash-sha1",
+    "kex-dh",
+    "kex-ecdh",
+    "key-ecdsa",
+] }
 boringtun = { version = "0.7", default-features = false }
 smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "socket-tcp"] }
 base64 = "0.22"
