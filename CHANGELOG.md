@@ -119,4 +119,8 @@ Chaque ligne suit le format `X) partie - description;` :
 +) scripts - options --yes, --tests, --sans-rust, --dry-run (Linux) et -Tests, -SansRust, -DryRun (Windows);
 ~) ci - le job Linux installe ses dépendances avec install-deps.sh et le vérifie avec shellcheck;
 ~) ci - le job Windows exécute install-deps.ps1 à blanc sous PowerShell 5.1 et 7;
++) logo - logo Rackline : une ligne qui relie deux serveurs et un terminal, version complète et version petites tailles (docs/logo);
++) gui - logo dans la barre du haut, l'écran de verrouillage, le premier lancement et le favicon;
+~) gui - icônes de l'application (png, ico) redessinées depuis le logo;
++) docs - logo en tête du README;
 ```
