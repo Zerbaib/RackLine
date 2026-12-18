@@ -4,12 +4,16 @@
 //! L'état garde l'espace de travail ouvert ; il est vidé au verrouillage,
 //! ce qui efface les clés de la mémoire.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use rackline_core::config::Config;
 use rackline_core::model::{Host, HostKind, Id, NewHost};
 use rackline_core::poste::{Monitor, Snapshot};
+use rackline_core::ssh::{ShellEvent, ShellWriter};
 use rackline_core::tree::Tree;
 use rackline_core::workspace::Workspace;
 use rackline_core::{Error, Result};
@@ -21,6 +25,23 @@ pub struct GuiState {
     pub config_path: PathBuf,
     inner: Mutex<Inner>,
     monitor: Mutex<Monitor>,
+    /// Sessions SSH ouvertes, indépendantes du coffre : elles restent
+    /// ouvertes quand il se verrouille.
+    sessions: std::sync::Mutex<HashMap<u32, ShellWriter>>,
+    next_session: AtomicU32,
+}
+
+/// Reçoit la sortie des sessions SSH (événements Tauri, ou tests).
+pub trait SessionSink: Send + Sync + 'static {
+    fn data(&self, id: u32, data: Vec<u8>);
+    fn closed(&self, id: u32, reason: String);
+}
+
+/// Session ouverte, avec l'empreinte enregistrée au premier contact.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Opened {
+    pub id: u32,
+    pub new_fingerprint: Option<String>,
 }
 
 struct Inner {
@@ -38,6 +59,8 @@ pub struct Status {
     pub database: String,
     pub lock_after_minutes: u32,
     pub hosts: usize,
+    /// Sessions SSH ouvertes (elles survivent au verrouillage).
+    pub sessions: usize,
 }
 
 /// Paramètres du premier lancement.
@@ -122,6 +145,8 @@ impl GuiState {
                 last_activity: Instant::now(),
             }),
             monitor: Mutex::new(Monitor::new()),
+            sessions: Default::default(),
+            next_session: AtomicU32::new(1),
         }
     }
 
@@ -169,6 +194,7 @@ impl GuiState {
             ),
             lock_after_minutes: config.vault.lock_after_minutes,
             hosts,
+            sessions: self.ssh_count(),
         }
     }
 
@@ -222,6 +248,84 @@ impl GuiState {
             return Err(Error::Locked);
         }
         Ok(self.monitor.lock().await.refresh())
+    }
+
+    /// Ouvre un shell SSH sur l'hôte ; la sortie part vers `sink`.
+    pub async fn ssh_open(
+        &self,
+        host_id: Id,
+        cols: u16,
+        rows: u16,
+        sink: Arc<dyn SessionSink>,
+    ) -> Result<Opened> {
+        let (shell, key) = self
+            .with_ws(async |ws| {
+                let host = ws.db.host(host_id).await?;
+                ws.open_shell(&host, cols, rows).await
+            })
+            .await?;
+        let (writer, mut events) = shell.split();
+        let id = self.next_session.fetch_add(1, Ordering::Relaxed);
+        self.lock_sessions().insert(id, writer);
+        tokio::spawn(async move {
+            while let Some(ev) = events.recv().await {
+                match ev {
+                    ShellEvent::Data(d) => sink.data(id, d),
+                    ShellEvent::Closed(code) => {
+                        sink.closed(
+                            id,
+                            match code {
+                                Some(c) => format!("session terminée (code {c})"),
+                                None => "session terminée".into(),
+                            },
+                        );
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(Opened {
+            id,
+            new_fingerprint: key.map(|k| format!("{} {}", k.key_type, k.fingerprint)),
+        })
+    }
+
+    fn lock_sessions(&self) -> std::sync::MutexGuard<'_, HashMap<u32, ShellWriter>> {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn session(&self, id: u32) -> Result<ShellWriter> {
+        self.lock_sessions()
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound(format!("session {id}")))
+    }
+
+    pub fn ssh_write(&self, id: u32, data: &[u8]) -> Result<()> {
+        self.session(id)?.write(data);
+        Ok(())
+    }
+
+    pub fn ssh_resize(&self, id: u32, cols: u16, rows: u16) -> Result<()> {
+        self.session(id)?.resize(cols, rows);
+        Ok(())
+    }
+
+    /// Ferme la session (sans effet si elle est déjà fermée).
+    pub fn ssh_close(&self, id: u32) {
+        if let Some(w) = self.lock_sessions().remove(&id) {
+            w.close();
+        }
+    }
+
+    pub fn ssh_count(&self) -> usize {
+        self.lock_sessions().len()
+    }
+
+    /// Oublie les empreintes d'un hôte (réinstallation).
+    pub async fn forget_host_keys(&self, host_id: Id) -> Result<()> {
+        self.with_ws(async |ws| ws.db.forget_host_keys(host_id).await)
+            .await
     }
 
     pub async fn tree(&self) -> Result<Tree> {
