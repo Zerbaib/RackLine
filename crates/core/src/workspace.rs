@@ -427,6 +427,12 @@ impl Workspace {
         })
     }
 
+    /// Adresse et port où joindre le port SSH d'un hôte (à travers le
+    /// tunnel s'il passe par lui).
+    pub async fn reach(&self, host: &crate::model::Host) -> Result<(String, u16)> {
+        route(self.tunnel.as_ref(), &host.address, host.port).await
+    }
+
     /// Ouvre un shell SSH sur l'hôte. Au premier contact, l'empreinte est
     /// enregistrée et rendue ; ensuite elle doit correspondre.
     pub async fn open_shell(
