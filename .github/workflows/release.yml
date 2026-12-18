@@ -71,7 +71,8 @@ jobs:
           rpm=$(ls target/release/bundle/rpm/*.rpm)
           dpkg-deb -c "$deb"
           for bin in rackline rl rackline-gui; do
-            dpkg-deb -c "$deb" | grep -q "/usr/bin/$bin$" || { echo "::error::$bin absent du .deb"; exit 1; }
+            dpkg-deb -c "$deb" | awk '{ sub(/^\.?\//, "", $6); print $6 }' | grep -qx "usr/bin/$bin" \
+              || { echo "::error::$bin absent du .deb"; exit 1; }
             rpm -qlp "$rpm" | grep -qx "/usr/bin/$bin" || { echo "::error::$bin absent du .rpm"; exit 1; }
           done
       - name: Archive et paquets
