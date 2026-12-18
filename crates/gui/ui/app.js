@@ -390,16 +390,17 @@ function activate(id) {
     t.el.hidden = !visible;
   });
   renderTabs();
-  requestAnimationFrame(() => state.tabs.forEach((t) => !t.el.hidden && t.fit.fit()));
-  state.tabs.find((t) => t.id === id)?.term.focus();
+  requestAnimationFrame(() => state.tabs.forEach((t) => !t.el.hidden && t.fit?.fit()));
+  state.tabs.find((t) => t.id === id)?.term?.focus();
 }
 
 function closeTab(id) {
   const i = state.tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
   const [t] = state.tabs.splice(i, 1);
-  if (t.session) { invoke("ssh_close", { id: t.session }); state.sessionTabs.delete(t.session); }
-  t.term.dispose();
+  if (t.sftp) invoke("sftp_close", { id: t.sftp });
+  else if (t.session) { invoke("ssh_close", { id: t.session }); state.sessionTabs.delete(t.session); }
+  t.term?.dispose();
   t.el.remove();
   if (state.tabs.length) activate(state.tabs[Math.max(0, i - 1)].id);
   else { state.active = null; $("welcome").hidden = false; renderTabs(); }
@@ -412,14 +413,139 @@ function renderTabs() {
     const d = document.createElement("div");
     d.className = "tab" + (t.id === state.active ? " active" : "");
     const dot = { open: "ok", connecting: "warn", error: "bad", closed: "" }[t.state] ?? "";
-    d.innerHTML = `<span class="num">${i + 1}</span><span class="dot ${dot}"></span>${esc(t.host.name)}<span class="close" title="Fermer">✕</span>`;
+    d.innerHTML = `<span class="num">${i + 1}</span><span class="dot ${dot}"></span>${t.kind === "sftp" ? "⇅ " : ""}${esc(t.host.name)}<span class="close" title="Fermer">✕</span>`;
     d.onclick = (e) => (e.target.classList.contains("close") ? closeTab(t.id) : activate(t.id));
     list.appendChild(d);
   });
-  const n = state.tabs.filter((t) => t.state === "open").length;
+  const n = state.tabs.filter((t) => t.state === "open" && t.kind !== "sftp").length;
   $("sb-sessions").textContent = `${n} session${n > 1 ? "s" : ""}`;
   $("btn-split").classList.toggle("on", state.split);
   $("sessions").classList.toggle("split", state.split && n > 1);
+}
+
+// ---------- SFTP ----------
+
+const fmtDate = (s) => (s ? new Date(s * 1000).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }) : "—");
+const modeText = (m) => (m == null ? "—" : [6, 3, 0].map((sh) => { const b = (m >> sh) & 7; return (b & 4 ? "r" : "-") + (b & 2 ? "w" : "-") + (b & 1 ? "x" : "-"); }).join(""));
+const joinPath = (dir, name) => (dir.endsWith("/") ? dir + name : `${dir}/${name}`);
+const parentPath = (p) => { const t = p.replace(/\/+$/, ""); const i = t.lastIndexOf("/"); return i <= 0 ? "/" : t.slice(0, i); };
+
+/** Ouvre un onglet de transfert de fichiers sur l'hôte. */
+async function openFiles(host) {
+  const id = state.nextTab++;
+  const el = document.createElement("div");
+  el.className = "term files";
+  el.innerHTML = `<div class="files-msg muted">Connexion SFTP à ${esc(host.name)}…</div>`;
+  $("sessions").appendChild(el);
+  $("welcome").hidden = true;
+  const tab = { id, host, kind: "sftp", el, sftp: null, cwd: "", entries: [], state: "connecting" };
+  state.tabs.push(tab);
+  activate(id);
+  try {
+    const o = await invoke("sftp_open", { hostId: host.id });
+    Object.assign(tab, { sftp: o.id, cwd: o.home, state: "open" });
+    if (o.new_fingerprint) message(`Première connexion : empreinte enregistrée (${o.new_fingerprint}).`);
+    await listFiles(tab, o.home);
+  } catch (err) {
+    tab.state = "error";
+    el.innerHTML = `<div class="files-msg bad">${esc(err)}</div>`;
+  }
+  renderTabs();
+}
+
+async function listFiles(tab, path) {
+  try {
+    tab.entries = await call("sftp_list", { id: tab.sftp, path });
+    tab.cwd = path;
+  } catch (err) {
+    message(String(err), true);
+  }
+  renderFiles(tab);
+}
+
+function renderFiles(tab) {
+  const rows = tab.entries.map((e, i) => `
+    <tr data-i="${i}" class="${e.is_dir ? "dir" : ""}">
+      <td class="name">${e.is_dir ? "▸" : e.is_link ? "↪" : "·"} ${esc(e.name)}${e.is_dir ? "/" : ""}</td>
+      <td class="num">${e.is_dir ? "" : fmtBytes(e.size)}</td>
+      <td class="mono muted">${modeText(e.mode)}</td>
+      <td class="muted">${fmtDate(e.mtime)}</td>
+      <td class="acts">${e.is_dir ? "" : `<button data-act="get" title="Récupérer">⤓</button>`}<button data-act="ren" title="Renommer">✎</button><button data-act="del" title="Supprimer">✕</button></td>
+    </tr>`).join("");
+  tab.el.innerHTML = `
+    <div class="files-bar">
+      <button data-act="up" title="Dossier parent">⬆</button>
+      <span class="path mono">${esc(tab.cwd)}</span>
+      <div class="spacer"></div>
+      <button data-act="mkdir">+ Dossier</button>
+      <label class="btn">⇪ Envoyer<input type="file" multiple hidden></label>
+      <button data-act="refresh" title="Actualiser">↻</button>
+    </div>
+    <div class="files-scroll"><table class="files-list">
+      <thead><tr><th>Nom</th><th class="num">Taille</th><th>Droits</th><th>Modifié</th><th></th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="5" class="muted">(dossier vide)</td></tr>`}</tbody>
+    </table></div>
+    <div class="files-hint muted">Double-clic : ouvrir un dossier ou récupérer un fichier · glissez des fichiers ici pour les envoyer</div>`;
+  tab.el.querySelector("input[type=file]").onchange = (ev) => uploadFiles(tab, ev.target.files);
+  tab.el.onclick = (ev) => {
+    const act = ev.target.closest("[data-act]")?.dataset.act;
+    const row = ev.target.closest("tr[data-i]");
+    const e = row ? tab.entries[Number(row.dataset.i)] : null;
+    tab.el.querySelectorAll("tr.sel").forEach((r) => r.classList.remove("sel"));
+    row?.classList.add("sel");
+    if (act) fileAction(tab, act, e);
+  };
+  tab.el.ondblclick = (ev) => {
+    const row = ev.target.closest("tr[data-i]");
+    if (!row || ev.target.closest("[data-act]")) return;
+    const e = tab.entries[Number(row.dataset.i)];
+    if (e.is_dir || e.is_link) listFiles(tab, joinPath(tab.cwd, e.name));
+    else fileAction(tab, "get", e);
+  };
+  tab.el.ondragover = (ev) => { ev.preventDefault(); tab.el.classList.add("drop"); };
+  tab.el.ondragleave = () => tab.el.classList.remove("drop");
+  tab.el.ondrop = (ev) => { ev.preventDefault(); tab.el.classList.remove("drop"); uploadFiles(tab, ev.dataTransfer.files); };
+}
+
+async function fileAction(tab, act, e) {
+  const path = e ? joinPath(tab.cwd, e.name) : null;
+  if (act === "up") return listFiles(tab, parentPath(tab.cwd));
+  if (act === "refresh") return listFiles(tab, tab.cwd);
+  if (act === "get") {
+    try { message(`Récupéré : ${await call("sftp_download", { id: tab.sftp, path })}`); } catch (err) { message(String(err), true); }
+    return;
+  }
+  if (act === "mkdir") {
+    return modal("Nouveau dossier", `<form><label>Nom<input name="name" required></label></form>`, async (f) => {
+      await call("sftp_mkdir", { id: tab.sftp, path: joinPath(tab.cwd, f.get("name").trim()) });
+      await listFiles(tab, tab.cwd);
+    }, "Créer");
+  }
+  if (act === "ren") {
+    return modal("Renommer", `<form><label>Nouveau nom<input name="name" value="${esc(e.name)}"></label></form>`, async (f) => {
+      await call("sftp_rename", { id: tab.sftp, from: path, to: joinPath(tab.cwd, f.get("name").trim()) });
+      await listFiles(tab, tab.cwd);
+    }, "Renommer");
+  }
+  if (act === "del") {
+    return confirmBox(`Supprimer ${e.name}${e.is_dir ? " (dossier vide)" : ""} sur ${tab.host.name} ?`, async () => {
+      await call("sftp_remove", { id: tab.sftp, path, isDir: e.is_dir });
+      await listFiles(tab, tab.cwd);
+    });
+  }
+}
+
+async function uploadFiles(tab, files) {
+  for (const file of files) {
+    try {
+      const data = Array.from(new Uint8Array(await file.arrayBuffer()));
+      await call("sftp_upload", { id: tab.sftp, dir: tab.cwd, name: file.name, data });
+      message(`Envoyé : ${joinPath(tab.cwd, file.name)}`);
+    } catch (err) {
+      message(`${file.name} : ${err}`, true);
+    }
+  }
+  await listFiles(tab, tab.cwd);
 }
 
 // ---------- modales ----------
@@ -598,7 +724,7 @@ $("btn-vault").onclick = vaultModal;
 $("btn-settings").onclick = settingsModal;
 $("btn-new-tab").onclick = () => { const h = findHost(state.selected?.id); if (h) openTab(h); else message("Choisissez d'abord un hôte."); };
 $("btn-split").onclick = () => { state.split = !state.split; if (state.active) activate(state.active); else renderTabs(); };
-$("btn-sftp").onclick = () => message("SFTP : prévu après le client SSH.");
+$("btn-sftp").onclick = () => { const h = findHost(state.selected?.id); if (h) openFiles(h); else message("Choisissez d'abord un hôte."); };
 $("d-connect").onclick = () => { const h = findHost(state.selected?.id); if (h) openTab(h); };
 $("d-refresh").onclick = () => { if (state.selected?.type === "host") loadMetrics(state.selected.id, true); };
 $("d-forget").onclick = () => {
@@ -658,7 +784,7 @@ document.addEventListener("keydown", (e) => {
     }
   }
 });
-window.addEventListener("resize", () => state.tabs.forEach((t) => !t.el.hidden && t.fit.fit()));
+window.addEventListener("resize", () => state.tabs.forEach((t) => !t.el.hidden && t.fit?.fit()));
 
 // Verrouillage automatique : le serveur verrouille après le délai, on vérifie
 // régulièrement pour afficher l'écran de verrouillage.

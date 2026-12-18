@@ -98,4 +98,10 @@ Chaque ligne suit le format `X) partie - description;` :
 +) tui - état du tunnel dans la barre du haut (poignée de main, en attente, direct);
 +) gui - pastille du tunnel avec l'âge de la dernière poignée de main;
 ~) espace de travail - le tunnel activé est monté au déverrouillage au lieu d'être refusé;
++) sftp - client SFTP sur la connexion SSH vérifiée (lister, envoyer, récupérer, créer, renommer, supprimer);
++) sftp - transferts par blocs, sans charger le fichier en mémoire;
++) tui - onglet SFTP (touche f) avec navigation, envoi, récupération et confirmation des suppressions;
++) gui - onglet SFTP (bouton ⇅ SFTP) avec double-clic, actions par ligne et glisser-déposer;
++) sftp - connexion gardée au verrouillage, opérations refusées tant que le coffre est fermé;
++) tests - serveur SSH de test relayant le sous-système sftp vers le sftp-server d'OpenSSH;
 ```

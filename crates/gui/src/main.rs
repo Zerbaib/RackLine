@@ -94,6 +94,57 @@ async fn forget_host_keys(s: State<'_, GuiState>, host_id: Id) -> R<()> {
 }
 
 #[tauri::command]
+async fn sftp_open(s: State<'_, GuiState>, host_id: Id) -> R<api::SftpOpened> {
+    s.sftp_open(host_id).await.map_err(e)
+}
+
+#[tauri::command]
+async fn sftp_list(
+    s: State<'_, GuiState>,
+    id: u32,
+    path: String,
+) -> R<Vec<rackline_core::sftp::Entry>> {
+    s.sftp_list(id, &path).await.map_err(e)
+}
+
+#[tauri::command]
+async fn sftp_download(s: State<'_, GuiState>, id: u32, path: String) -> R<String> {
+    s.sftp_download(id, &path).await.map_err(e)
+}
+
+#[tauri::command]
+async fn sftp_upload(
+    s: State<'_, GuiState>,
+    id: u32,
+    dir: String,
+    name: String,
+    data: Vec<u8>,
+) -> R<()> {
+    s.sftp_upload(id, &dir, &name, &data).await.map_err(e)
+}
+
+#[tauri::command]
+async fn sftp_mkdir(s: State<'_, GuiState>, id: u32, path: String) -> R<()> {
+    s.sftp_mkdir(id, &path).await.map_err(e)
+}
+
+#[tauri::command]
+async fn sftp_rename(s: State<'_, GuiState>, id: u32, from: String, to: String) -> R<()> {
+    s.sftp_rename(id, &from, &to).await.map_err(e)
+}
+
+#[tauri::command]
+async fn sftp_remove(s: State<'_, GuiState>, id: u32, path: String, is_dir: bool) -> R<()> {
+    s.sftp_remove(id, &path, is_dir).await.map_err(e)
+}
+
+#[tauri::command]
+async fn sftp_close(s: State<'_, GuiState>, id: u32) -> R<()> {
+    s.sftp_close(id).await;
+    Ok(())
+}
+
+#[tauri::command]
 async fn setup(s: State<'_, GuiState>, form: SetupForm) -> R<()> {
     s.setup(form).await.map_err(e)
 }
@@ -225,6 +276,14 @@ fn main() {
             ssh_close,
             forget_host_keys,
             host_metrics,
+            sftp_open,
+            sftp_list,
+            sftp_download,
+            sftp_upload,
+            sftp_mkdir,
+            sftp_rename,
+            sftp_remove,
+            sftp_close,
             setup,
             unlock,
             lock,

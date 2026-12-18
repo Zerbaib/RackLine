@@ -420,3 +420,77 @@ async fn tunnel_monte() {
     let st = s.status().await;
     assert!(st.tunnel_enabled && !st.tunnel_mounted);
 }
+
+#[tokio::test]
+async fn transferts_sftp() {
+    if testing::sftp_server_bin().is_none() {
+        return;
+    }
+    let Some(s) = state().await else { return };
+    let srv = testing::ssh_server().await;
+    std::fs::write(srv.sftp_root.join("motd"), "salut").unwrap();
+    let cred = s
+        .add_credential("test", testing::SSH_USER, testing::SSH_PASSWORD)
+        .await
+        .unwrap();
+    let mut f = host_form("srv", None);
+    f.address = "127.0.0.1".into();
+    f.port = srv.port;
+    f.credential_id = Some(cred);
+    let h = s.save_host(f).await.unwrap();
+    let dl = testing::temp_dir("gui-dl");
+    std::fs::create_dir_all(&dl).unwrap();
+    *s.download_dir.lock().unwrap() = dl.clone();
+
+    let o = s.sftp_open(h.id).await.unwrap();
+    assert!(o.new_fingerprint.is_some());
+    let home = o.home.clone();
+    let l = s.sftp_list(o.id, &home).await.unwrap();
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0].name, "motd");
+
+    let local = s
+        .sftp_download(o.id, &format!("{home}/motd"))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), "salut");
+    assert!(local.starts_with(dl.to_str().unwrap()));
+    assert!(s.sftp_download(o.id, "/").await.is_err());
+
+    s.sftp_upload(o.id, &home, "envoi.txt", b"gui")
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(srv.sftp_root.join("envoi.txt")).unwrap(),
+        "gui"
+    );
+    assert!(s.sftp_upload(o.id, &home, "a/b", b"x").await.is_err());
+    assert!(s.sftp_upload(o.id, &home, "", b"x").await.is_err());
+    s.sftp_mkdir(o.id, &format!("{home}/d")).await.unwrap();
+    s.sftp_rename(
+        o.id,
+        &format!("{home}/envoi.txt"),
+        &format!("{home}/d/e.txt"),
+    )
+    .await
+    .unwrap();
+    assert!(srv.sftp_root.join("d/e.txt").exists());
+    s.sftp_remove(o.id, &format!("{home}/d/e.txt"), false)
+        .await
+        .unwrap();
+    s.sftp_remove(o.id, &format!("{home}/d"), true)
+        .await
+        .unwrap();
+
+    // Verrouillé : la session reste, mais aucune opération.
+    s.lock().await;
+    assert!(matches!(s.sftp_list(o.id, &home).await, Err(Error::Locked)));
+    s.unlock(MASTER).await.unwrap();
+    assert_eq!(s.sftp_list(o.id, &home).await.unwrap().len(), 1);
+    s.sftp_close(o.id).await;
+    assert!(matches!(
+        s.sftp_list(o.id, &home).await,
+        Err(Error::NotFound(_))
+    ));
+    std::fs::remove_dir_all(dl).unwrap();
+}
