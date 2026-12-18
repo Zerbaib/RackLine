@@ -117,6 +117,8 @@ pub enum FormKind {
     Mkdir,
     /// SFTP : renommer l'entrée sélectionnée.
     Rename,
+    /// Import d'hôtes (~/.ssh/config, mRemoteNG).
+    Import,
 }
 
 #[derive(Debug, Clone)]
@@ -663,6 +665,31 @@ impl App {
         }
     }
 
+    /// Formulaire d'import d'hôtes.
+    pub fn import_form(&self) -> Form {
+        use rackline_core::import::Source;
+        Form {
+            kind: FormKind::Import,
+            title: " Importer des hôtes ".into(),
+            fields: vec![
+                Field::choice(
+                    "Source",
+                    Source::ALL[0],
+                    Source::ALL.iter().map(|s| (*s).to_owned()).collect(),
+                ),
+                Field::text("Fichier", Source::SshConfig.default_path()),
+                Field::choice("Catégorie", "/", self.category_paths()),
+            ],
+            focus: 0,
+            error: None,
+            note: Some(
+                "Mots de passe non importés. mRemoteNG : confCons.xml\n\
+                 (Fichier > Exporter, sans chiffrement complet)."
+                    .into(),
+            ),
+        }
+    }
+
     pub fn category_paths(&self) -> Vec<String> {
         let mut v = vec!["/".to_owned()];
         fn walk(n: &rackline_core::tree::CategoryNode, prefix: &str, v: &mut Vec<String>) {
@@ -812,6 +839,27 @@ impl App {
                     self.selected = i;
                 }
                 Ok(format!("Hôte {} enregistré.", h.name))
+            }
+            FormKind::Import => {
+                use rackline_core::import::{Source, expand_home, read};
+                let source = Source::parse(&v(0)).map_err(|e| e.to_string())?;
+                let hosts =
+                    read(source, &expand_home(&v(1))).map_err(|e| format!("{} : {e}", v(1)))?;
+                if hosts.is_empty() {
+                    return Err("aucun hôte SSH trouvé dans ce fichier".into());
+                }
+                let target = if v(2) == "/" {
+                    None
+                } else {
+                    self.tree.find_path(&v(2)).map(|n| n.category.id)
+                };
+                let report = self
+                    .ws
+                    .import_hosts(&hosts, target)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                self.reload().await.map_err(|e| e.to_string())?;
+                Ok(report.summary())
             }
             FormKind::AddCategory => {
                 let parent = if v(1) == "/" {
