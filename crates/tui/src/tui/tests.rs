@@ -1010,3 +1010,151 @@ fn age_de_la_poignee() {
         "poignée il y a 2 min"
     );
 }
+
+fn alt(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)
+}
+
+fn status_has(app: &App, needle: &str) {
+    assert!(app.status.contains(needle), "{} ≠ {needle}", app.status);
+}
+
+#[tokio::test]
+async fn sftp_dans_un_onglet() {
+    if testing::sftp_server_bin().is_none() {
+        return;
+    }
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    std::fs::create_dir(srv.sftp_root.join("etc")).unwrap();
+    std::fs::write(srv.sftp_root.join("etc/motd"), "salut").unwrap();
+    std::fs::write(srv.sftp_root.join("notes.txt"), "bonjour").unwrap();
+    let local = testing::temp_dir("tui-sftp");
+    std::fs::create_dir_all(&local).unwrap();
+    app.local_dir = local.clone();
+    ssh_host(&mut app, &srv).await;
+
+    press(&mut app, &[k(KeyCode::Char('f'))]).await;
+    assert_eq!(app.tabs.len(), 2);
+    status_has(&app, "empreinte enregistrée");
+    let screen = draw(&app);
+    assert!(
+        screen.contains("⇅ srv-test") && screen.contains("etc/"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("notes.txt") && screen.contains("7 o"),
+        "{screen}"
+    );
+
+    // Entrer dans etc/, récupérer motd, remonter.
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(app.active_files().unwrap().cwd.ends_with("/etc"));
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    status_has(&app, "récupéré");
+    assert_eq!(
+        std::fs::read_to_string(local.join("motd")).unwrap(),
+        "salut"
+    );
+    press(&mut app, &[k(KeyCode::Backspace)]).await;
+    assert_eq!(app.active_files().unwrap().current().unwrap().name, "etc");
+    // d sur un dossier : refusé.
+    press(&mut app, &[k(KeyCode::Char('d'))]).await;
+    status_has(&app, "sélectionnez un fichier");
+    press(&mut app, &[k(KeyCode::Down), k(KeyCode::Char('d'))]).await;
+    assert!(local.join("notes.txt").exists());
+
+    // Envoyer un fichier local.
+    std::fs::write(local.join("envoi.txt"), "depuis rackline").unwrap();
+    press(&mut app, &[k(KeyCode::Char('u'))]).await;
+    typ(&mut app, "envoi.txt").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    status_has(&app, "envoyé");
+    assert_eq!(
+        std::fs::read_to_string(srv.sftp_root.join("envoi.txt")).unwrap(),
+        "depuis rackline"
+    );
+    assert_eq!(
+        app.active_files().unwrap().current().unwrap().name,
+        "envoi.txt"
+    );
+
+    // Nouveau dossier, renommage, suppression avec confirmation.
+    press(&mut app, &[k(KeyCode::Char('m'))]).await;
+    typ(&mut app, "neuf").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(srv.sftp_root.join("neuf").is_dir());
+    let b = app.active_files_mut().unwrap();
+    b.selected = b
+        .entries
+        .iter()
+        .position(|e| e.name == "envoi.txt")
+        .unwrap();
+    press(&mut app, &[k(KeyCode::Char('r')), ctrl('u')]).await;
+    typ(&mut app, "renomme.txt").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(srv.sftp_root.join("renomme.txt").exists());
+    press(&mut app, &[k(KeyCode::Char('x'))]).await;
+    assert!(matches!(app.mode, Mode::Confirm { .. }));
+    press(&mut app, &[k(KeyCode::Char('n'))]).await;
+    assert!(srv.sftp_root.join("renomme.txt").exists());
+    press(&mut app, &[k(KeyCode::Delete), k(KeyCode::Char('o'))]).await;
+    status_has(&app, "supprimé");
+    assert!(!srv.sftp_root.join("renomme.txt").exists());
+
+    // Valeur vide refusée, fichier local absent signalé.
+    press(&mut app, &[k(KeyCode::Char('m')), k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.as_deref() == Some("valeur vide")));
+    press(&mut app, &[k(KeyCode::Esc), k(KeyCode::Char('u'))]).await;
+    typ(&mut app, "absent.bin").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.is_some()));
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+
+    // Navigation, actualisation, Alt+1 puis retour, fermeture.
+    press(
+        &mut app,
+        &[
+            k(KeyCode::PageDown),
+            k(KeyCode::PageUp),
+            k(KeyCode::Char('j')),
+            k(KeyCode::Char('k')),
+            k(KeyCode::F(5)),
+        ],
+    )
+    .await;
+    status_has(&app, "Actualisé");
+    press(&mut app, &[alt('1')]).await;
+    assert_eq!(app.active_tab, 0);
+    press(&mut app, &[alt('2'), alt('z')]).await;
+    assert_eq!(app.tabs.len(), 2);
+    press(&mut app, &[alt('x')]).await;
+    assert_eq!(app.tabs.len(), 1);
+    status_has(&app, "SFTP fermée");
+    std::fs::remove_dir_all(local).unwrap();
+}
+
+#[tokio::test]
+async fn sftp_hote_injoignable() {
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    let h = ssh_host(&mut app, &srv).await;
+    app.ws
+        .db
+        .update_host(
+            h.id,
+            &rackline_core::model::NewHost {
+                name: h.name.clone(),
+                address: h.address.clone(),
+                port: 1,
+                credential_id: h.credential_id,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    app.reload().await.unwrap();
+    press(&mut app, &[k(KeyCode::Char('f'))]).await;
+    assert_eq!(app.tabs.len(), 1);
+    assert!(app.status.starts_with("srv-test :"), "{}", app.status);
+}
