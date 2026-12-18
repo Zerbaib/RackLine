@@ -134,16 +134,7 @@ impl Workspace {
             ));
         }
         let target = self.ssh_target(host).await?;
-        let known: Vec<crate::ssh::HostKey> = self
-            .db
-            .known_hosts(host.id)
-            .await?
-            .into_iter()
-            .map(|k| crate::ssh::HostKey {
-                key_type: k.key_type,
-                fingerprint: k.fingerprint,
-            })
-            .collect();
+        let known = self.known_keys(host.id).await?;
         let (shell, key) = crate::ssh::open_shell(&target, &known, cols, rows).await?;
         if known.is_empty() {
             self.db
@@ -152,6 +143,41 @@ impl Workspace {
             return Ok((shell, Some(key)));
         }
         Ok((shell, None))
+    }
+
+    /// Prépare la lecture des métriques d'un hôte : les secrets sont
+    /// déchiffrés maintenant, la connexion se fait dans la tâche rendue
+    /// (qui ne garde pas l'espace de travail : on peut la lancer en fond).
+    pub async fn metrics_job(
+        &self,
+        host: &crate::model::Host,
+    ) -> Result<
+        impl std::future::Future<Output = Result<crate::metrics::RemoteMetrics>> + Send + 'static,
+    > {
+        let target = self.ssh_target(host).await?;
+        let known = self.known_keys(host.id).await?;
+        let (db, id, kind) = (self.db.clone(), host.id, host.kind);
+        Ok(async move {
+            let (m, key) = crate::metrics::collect(&target, &known, kind).await?;
+            if known.is_empty() {
+                db.trust_host_key(id, &key.key_type, &key.fingerprint)
+                    .await?;
+            }
+            Ok(m)
+        })
+    }
+
+    async fn known_keys(&self, host_id: crate::model::Id) -> Result<Vec<crate::ssh::HostKey>> {
+        Ok(self
+            .db
+            .known_hosts(host_id)
+            .await?
+            .into_iter()
+            .map(|k| crate::ssh::HostKey {
+                key_type: k.key_type,
+                fingerprint: k.fingerprint,
+            })
+            .collect())
     }
 
     /// Trouve un hôte par nom exact, sinon par début de nom s'il est unique.
@@ -265,6 +291,13 @@ mod tests {
         let (shell, new) = ws.open_shell(&host, 80, 24).await.unwrap();
         assert_eq!(new, Some(other.host_key));
         shell.close();
+
+        // Métriques : empreinte connue, puis premier contact enregistré.
+        let m = ws.metrics_job(&host).await.unwrap().await.unwrap();
+        assert!(m.version.unwrap().starts_with("Debian"));
+        ws.db.forget_host_keys(host.id).await.unwrap();
+        ws.metrics_job(&host).await.unwrap().await.unwrap();
+        assert_eq!(ws.db.known_hosts(host.id).await.unwrap().len(), 1);
 
         ws.config.tunnel.enabled = true;
         assert!(matches!(
