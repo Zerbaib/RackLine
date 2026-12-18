@@ -8,7 +8,7 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
-## v0.1 (en cours)
+## v1.0 (18/12/2026)
 
 ```diff
 +) socle - workspace Cargo avec le crate partagé rackline-core;
@@ -144,4 +144,5 @@ Chaque ligne suit le format `X) partie - description;` :
 +) tui - touche B : export et restauration de sauvegarde;
 +) gui - bouton « ⇪ Sauvegarde » : export et restauration côte à côte;
 ~) tui - les formulaires s'élargissent selon leur contenu;
+~) version - première version publiée : 1.0.0 (Cargo.toml, tauri.conf.json);
 ```
