@@ -215,15 +215,33 @@ async fn reglages() {
         s.save_settings(r.clone()).await,
         Err(Error::Invalid(_))
     ));
-    r.private_key = " cle-privee-wg ".into();
+    r.private_key = "pas-une-cle".into();
+    assert!(matches!(
+        s.save_settings(r.clone()).await,
+        Err(Error::Config(_))
+    ));
+    // Clé générée, mais le reste manque encore.
+    r.private_key = "générer".into();
+    assert!(matches!(
+        s.save_settings(r.clone()).await,
+        Err(Error::Config(_))
+    ));
+    let (_, pair) = rackline_core::tunnel::generate_keypair().unwrap();
+    r.private_key = String::new();
     r.tunnel_address = " 10.8.0.2/32 ".into();
+    r.peer_public_key = pair;
+    r.endpoint = "vpn.example.net:51820".into();
     r.lock_after_minutes = 5;
     s.save_settings(r).await.unwrap();
     let r = s.settings().await.unwrap();
     assert!(r.tunnel_enabled && r.has_private_key);
     assert_eq!(r.tunnel_address, "10.8.0.2/32");
     assert!(r.private_key.is_empty());
-    assert_eq!(s.status().await.lock_after_minutes, 5);
+    assert_eq!(r.public_key.len(), 44);
+    let st = s.status().await;
+    assert_eq!(st.lock_after_minutes, 5);
+    // Activé mais pas encore monté (au prochain déverrouillage).
+    assert!(st.tunnel_enabled && !st.tunnel_mounted && !st.tunnel_up);
     // Le réglage est bien écrit sur disque.
     let cfg = Config::load(&s.config_path).unwrap();
     assert!(cfg.tunnel.enabled);
@@ -383,4 +401,22 @@ async fn metriques_d_un_hote() {
     assert_eq!(s.host_detail(h.id).await.unwrap().fingerprints.len(), 1);
     s.lock().await;
     assert!(matches!(s.host_metrics(h.id).await, Err(Error::Locked)));
+}
+
+#[tokio::test]
+async fn tunnel_monte() {
+    let Some(path) = testing::test_config(&testing::temp_dir("gui-wg"), MASTER).await else {
+        return;
+    };
+    let peer = testing::wg_peer().await;
+    testing::route_db_through(&path, MASTER, &peer);
+    let s = GuiState::new(path);
+    s.unlock(MASTER).await.unwrap();
+    let st = s.status().await;
+    assert!(st.tunnel_mounted && st.tunnel_up, "{st:?}");
+    assert!(st.tunnel_handshake.unwrap() < 60);
+    assert!(st.database.contains("10.66.0.1:3306"));
+    s.lock().await;
+    let st = s.status().await;
+    assert!(st.tunnel_enabled && !st.tunnel_mounted);
 }
