@@ -57,11 +57,23 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: tauri-cli
-      - name: GUI et paquets (deb, rpm, AppImage)
-        working-directory: crates/gui
-        run: cargo tauri build --bundles deb,rpm,appimage
       - name: TUI
         run: cargo build --release --locked -p rackline-tui
+      # La TUI d'abord : le .deb et le .rpm embarquent aussi rackline et rl
+      # (crates/gui/tauri.paquets.json), installés dans /usr/bin.
+      - name: GUI et paquets (deb, rpm, AppImage)
+        working-directory: crates/gui
+        run: cargo tauri build --bundles deb,rpm,appimage --config tauri.paquets.json
+      - name: Contenu des paquets
+        run: |
+          command -v rpm > /dev/null || sudo apt-get install -y rpm
+          deb=$(ls target/release/bundle/deb/*.deb)
+          rpm=$(ls target/release/bundle/rpm/*.rpm)
+          dpkg-deb -c "$deb"
+          for bin in rackline rl rackline-gui; do
+            dpkg-deb -c "$deb" | grep -q "/usr/bin/$bin$" || { echo "::error::$bin absent du .deb"; exit 1; }
+            rpm -qlp "$rpm" | grep -qx "/usr/bin/$bin" || { echo "::error::$bin absent du .rpm"; exit 1; }
+          done
       - name: Archive et paquets
         run: |
           mkdir -p dist "rackline-$VERSION-linux-x86_64"
@@ -130,12 +142,16 @@ jobs:
           merge-multiple: true
       - name: Notes de version (section du CHANGELOG)
         run: |
-          short="v${VERSION%.*}"
-          awk -v v="## $short" '
-            index($0, v) == 1 { on = 1; next }
-            on && /^## / { exit }
-            on { print }
-          ' CHANGELOG.md > notes.md
+          # Section « ## vX.Y.Z » si elle existe, sinon « ## vX.Y ».
+          section() {
+            awk -v v="v$1" '
+              $1 == "##" && $2 == v { on = 1; next }
+              on && /^## / { exit }
+              on { print }
+            ' CHANGELOG.md
+          }
+          section "$VERSION" > notes.md
+          [ -s notes.md ] || section "${VERSION%.*}" > notes.md
           if [ ! -s notes.md ]; then
             echo "Voir le [CHANGELOG](CHANGELOG.md)." > notes.md
           fi
