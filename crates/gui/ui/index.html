@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8">
   <title>Rackline</title>
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
   <link rel="stylesheet" href="vendor/xterm/xterm.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <!-- Barre du haut -->
   <header id="topbar">
-    <div class="brand"><span class="logo">▤</span> Rackline</div>
+    <div class="brand"><img class="logo" src="logo.svg" alt=""> Rackline</div>
     <div class="pill" id="tunnel-pill" title="Tunnel WireGuard"><span class="dot"></span><span id="tunnel-text">tunnel</span></div>
     <div class="pill" id="db-pill" title="Base MariaDB"><span class="dot ok"></span><span id="db-text">MariaDB</span></div>
     <div class="pill host-pill" id="poste-pill" title="Machine qui héberge Rackline" hidden><span class="dot ok"></span><span id="poste-text"></span></div>
@@ -136,7 +137,7 @@
   <!-- Écrans plein cadre -->
   <div id="lock-screen" class="screen" hidden>
     <form class="card" id="unlock-form">
-      <div class="logo big">▤</div>
+      <img class="logo big" src="logo-grand.svg" alt="Rackline">
       <h1>Coffre verrouillé</h1>
       <p class="muted" id="lock-db"></p>
       <input type="password" id="unlock-password" placeholder="Mot de passe maître" autocomplete="current-password">
@@ -147,7 +148,7 @@
 
   <div id="setup-screen" class="screen" hidden>
     <form class="card wide" id="setup-form">
-      <div class="logo big">▤</div>
+      <img class="logo big" src="logo-grand.svg" alt="Rackline">
       <h1>Premier lancement</h1>
       <p class="muted">Rackline garde tout dans MariaDB, chiffré avec votre mot de passe maître.</p>
       <div class="grid2">
