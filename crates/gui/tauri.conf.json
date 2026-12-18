@@ -22,7 +22,12 @@
     }
   },
   "bundle": {
-    "active": false,
-    "icon": ["icons/icon.png", "icons/icon.ico"]
+    "active": true,
+    "icon": ["icons/icon.png", "icons/icon.ico"],
+    "category": "Utility",
+    "shortDescription": "Gestionnaire de connexions SSH",
+    "longDescription": "Rackline : gestionnaire de connexions SSH avec coffre chiffré, base MariaDB partagée, métriques sans agent, SFTP et tunnel WireGuard.",
+    "publisher": "Hugo Hennetin",
+    "license": "MIT"
   }
 }

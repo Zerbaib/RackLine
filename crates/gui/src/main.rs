@@ -94,6 +94,44 @@ async fn forget_host_keys(s: State<'_, GuiState>, host_id: Id) -> R<()> {
 }
 
 #[tauri::command]
+fn batch_needs_confirmation(s: State<'_, GuiState>, command: String) -> bool {
+    s.batch_needs_confirmation(&command)
+}
+
+#[tauri::command]
+async fn batch_start(
+    s: State<'_, GuiState>,
+    host_ids: Vec<Id>,
+    command: String,
+    parallel: usize,
+    timeout: u64,
+) -> R<u32> {
+    s.batch_start(&host_ids, &command, parallel, timeout)
+        .await
+        .map_err(e)
+}
+
+#[tauri::command]
+fn batch_state(s: State<'_, GuiState>, id: u32, selected: Option<Id>) -> R<api::BatchView> {
+    s.batch_state(id, selected).map_err(e)
+}
+
+#[tauri::command]
+async fn batch_rerun(s: State<'_, GuiState>, id: u32) -> R<u32> {
+    s.batch_rerun(id).await.map_err(e)
+}
+
+#[tauri::command]
+fn batch_save(s: State<'_, GuiState>, id: u32) -> R<String> {
+    s.batch_save(id).map_err(e)
+}
+
+#[tauri::command]
+fn batch_close(s: State<'_, GuiState>, id: u32) {
+    s.batch_close(id)
+}
+
+#[tauri::command]
 async fn sftp_open(s: State<'_, GuiState>, host_id: Id) -> R<api::SftpOpened> {
     s.sftp_open(host_id).await.map_err(e)
 }
@@ -152,6 +190,44 @@ async fn import_hosts(
     category_id: Option<Id>,
 ) -> R<rackline_core::import::Report> {
     s.import_hosts(&source, &path, category_id).await.map_err(e)
+}
+
+#[tauri::command]
+async fn backup_info(s: State<'_, GuiState>) -> R<api::BackupInfo> {
+    s.backup_info().await.map_err(e)
+}
+
+#[tauri::command]
+async fn backup_export(
+    s: State<'_, GuiState>,
+    path: String,
+    contents: rackline_core::backup::Contents,
+    password: String,
+) -> R<String> {
+    let password = zeroize::Zeroizing::new(password);
+    s.backup_export(&path, contents, &password).await.map_err(e)
+}
+
+#[tauri::command]
+async fn backup_inspect(
+    s: State<'_, GuiState>,
+    path: String,
+    password: String,
+    mode: rackline_core::backup::Mode,
+) -> R<api::BackupPreview> {
+    let password = zeroize::Zeroizing::new(password);
+    s.backup_inspect(&path, &password, mode).await.map_err(e)
+}
+
+#[tauri::command]
+async fn backup_restore(
+    s: State<'_, GuiState>,
+    path: String,
+    password: String,
+    mode: rackline_core::backup::Mode,
+) -> R<String> {
+    let password = zeroize::Zeroizing::new(password);
+    s.backup_restore(&path, &password, mode).await.map_err(e)
 }
 
 #[tauri::command]
@@ -278,6 +354,10 @@ fn main() {
     tauri::Builder::default()
         .manage(GuiState::new(path))
         .invoke_handler(tauri::generate_handler![
+            backup_info,
+            backup_export,
+            backup_inspect,
+            backup_restore,
             status,
             poste,
             ssh_open,
@@ -286,6 +366,12 @@ fn main() {
             ssh_close,
             forget_host_keys,
             host_metrics,
+            batch_needs_confirmation,
+            batch_start,
+            batch_state,
+            batch_rerun,
+            batch_save,
+            batch_close,
             sftp_open,
             sftp_list,
             sftp_download,

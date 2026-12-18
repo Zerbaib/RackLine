@@ -1,0 +1,151 @@
+name: Release
+
+# Un tag vX.Y.Z publie une release GitHub avec les binaires Linux et Windows.
+# Sur une branche feat/** ou une PR qui touche ce fichier, tout est construit
+# sans rien publier, pour vérifier le workflow.
+on:
+  push:
+    tags: ["v*"]
+    branches: ["feat/**"]
+    paths: [".github/workflows/release.yml"]
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version du workspace (et du tag)
+        id: v
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          conf=$(sed -n 's/^  "version": "\(.*\)",/\1/p' crates/gui/tauri.conf.json)
+          echo "Cargo.toml : $version, tauri.conf.json : $conf"
+          if [ "$version" != "$conf" ]; then
+            echo "::error::Versions différentes entre Cargo.toml et tauri.conf.json"
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "::error::Le tag ${GITHUB_REF_NAME} ne correspond pas à la version v$version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux
+    needs: version
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dépendances (scripts/install-deps.sh)
+        run: scripts/install-deps.sh --yes --sans-rust
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
+      - name: GUI et paquets (deb, rpm, AppImage)
+        working-directory: crates/gui
+        run: cargo tauri build --bundles deb,rpm,appimage
+      - name: TUI
+        run: cargo build --release --locked -p rackline-tui
+      - name: Archive et paquets
+        run: |
+          mkdir -p dist "rackline-$VERSION-linux-x86_64"
+          cp target/release/rackline target/release/rl target/release/rackline-gui \
+            README.md CHANGELOG.md "rackline-$VERSION-linux-x86_64/"
+          tar czf "dist/rackline-$VERSION-linux-x86_64.tar.gz" "rackline-$VERSION-linux-x86_64"
+          cp target/release/bundle/deb/*.deb target/release/bundle/rpm/*.rpm \
+            target/release/bundle/appimage/*.AppImage dist/
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
+      - name: GUI et installeur (NSIS)
+        working-directory: crates/gui
+        shell: pwsh
+        run: cargo tauri build --bundles nsis
+      - name: TUI
+        run: cargo build --release --locked -p rackline-tui
+      - name: Archive et installeur
+        shell: pwsh
+        run: |
+          $dir = "rackline-$env:VERSION-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path dist, $dir | Out-Null
+          Copy-Item target\release\rackline.exe, target\release\rl.exe, `
+            target\release\rackline-gui.exe, README.md, CHANGELOG.md $dir
+          Compress-Archive -Path $dir -DestinationPath "dist\$dir.zip"
+          Copy-Item target\release\bundle\nsis\*.exe dist\
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publication
+    needs: [version, linux, windows]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Notes de version (section du CHANGELOG)
+        run: |
+          short="v${VERSION%.*}"
+          awk -v v="## $short" '
+            index($0, v) == 1 { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "Voir le [CHANGELOG](CHANGELOG.md)." > notes.md
+          fi
+          cat notes.md
+      - name: Sommes de contrôle
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Release GitHub
+        run: >-
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --title "Rackline $GITHUB_REF_NAME"
+          --notes-file notes.md
+          --verify-tag

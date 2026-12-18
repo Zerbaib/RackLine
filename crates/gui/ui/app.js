@@ -20,6 +20,8 @@ const state = {
   nextTab: 1,
   sessionTabs: new Map(), // id de session SSH → onglet
   metrics: new Map(), // id d'hôte → { at, data } | { at, error } | { loading }
+  marked: new Set(), // hôtes cochés pour une commande groupée
+  lastCommand: "",
   poste: null,
 };
 
@@ -107,6 +109,7 @@ async function refreshStatus() {
 async function reload() {
   state.tree = await call("tree");
   renderTree();
+  renderBulk();
   $("sb-sync").textContent = `synchro : ${new Date().toLocaleTimeString("fr-FR")}`;
   await refreshStatus();
   if (state.selected?.type === "host") selectHost(state.selected.id, false);
@@ -131,8 +134,11 @@ function renderTree() {
   const hostNode = (h, depth) => {
     const sel = state.selected?.type === "host" && state.selected.id === h.id;
     const d = addNode(
-      `<span class="caret"></span><span class="dot ${hostDot(h.id)}"></span><span class="name">${esc(h.name)}</span><span class="addr">${esc(h.address)}</span>`,
-      "host" + (sel ? " selected" : ""), depth, () => selectHost(h.id), { host: h.id });
+      `<input type="checkbox" class="mark" title="Cocher pour une commande groupée" ${state.marked.has(h.id) ? "checked" : ""}><span class="dot ${hostDot(h.id)}"></span><span class="name">${esc(h.name)}</span><span class="addr">${esc(h.address)}</span>`,
+      "host" + (sel ? " selected" : ""), depth, (e) => {
+        if (e.target.classList.contains("mark")) markHosts([h.id], e.target.checked);
+        else selectHost(h.id);
+      }, { host: h.id });
     d.draggable = true;
     d.ondragstart = (e) => e.dataTransfer.setData("text/host", String(h.id));
     d.ondblclick = () => openTab(h);
@@ -142,10 +148,12 @@ function renderTree() {
     if (searching && hosts.length === 0) return;
     const collapsed = !searching && state.collapsed.has(n.category.id);
     const sel = state.selected?.type === "cat" && state.selected.id === n.category.id;
+    const all = hosts.length > 0 && hosts.every((h) => state.marked.has(h.id));
     const d = addNode(
-      `<span class="caret">${collapsed ? "▸" : "▾"}</span><span class="name">${esc(n.category.name)}</span><span class="count">${hosts.length}</span>`,
+      `<input type="checkbox" class="mark" title="Cocher toute la catégorie" ${all ? "checked" : ""}><span class="caret">${collapsed ? "▸" : "▾"}</span><span class="name">${esc(n.category.name)}</span><span class="count">${hosts.length}</span>`,
       "cat" + (sel ? " selected" : ""), depth, (e) => {
-        if (e.target.classList.contains("caret")) toggle(n.category.id);
+        if (e.target.classList.contains("mark")) markHosts(hosts.map((h) => h.id), e.target.checked);
+        else if (e.target.classList.contains("caret")) toggle(n.category.id);
         else selectCategory(n.category.id);
       }, { cat: n.category.id });
     d.ondblclick = () => toggle(n.category.id);
@@ -172,6 +180,22 @@ function renderTree() {
   if (!el.children.length) {
     el.innerHTML = `<div class="muted center" style="margin-top:30px">${searching ? "Aucun résultat" : "Aucun hôte.<br>Commencez par « + Hôte »."}</div>`;
   }
+}
+
+/** Coche ou décoche des hôtes pour une commande groupée. */
+function markHosts(ids, on) {
+  ids.forEach((id) => (on ? state.marked.add(id) : state.marked.delete(id)));
+  renderBulk();
+  renderTree();
+}
+
+function renderBulk() {
+  // Hôtes supprimés entre-temps : on les oublie.
+  const known = new Set([...state.tree.roots.flatMap(allHosts), ...state.tree.uncategorized].map((h) => h.id));
+  [...state.marked].forEach((id) => { if (!known.has(id)) state.marked.delete(id); });
+  const n = state.marked.size;
+  $("bulk").hidden = n === 0;
+  $("bulk-count").textContent = `${n} machine${n > 1 ? "s" : ""} cochée${n > 1 ? "s" : ""}`;
 }
 
 function toggle(id) {
@@ -401,7 +425,8 @@ function closeTab(id) {
   const i = state.tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
   const [t] = state.tabs.splice(i, 1);
-  if (t.sftp) invoke("sftp_close", { id: t.sftp });
+  if (t.batch) invoke("batch_close", { id: t.batch });
+  else if (t.sftp) invoke("sftp_close", { id: t.sftp });
   else if (t.session) { invoke("ssh_close", { id: t.session }); state.sessionTabs.delete(t.session); }
   t.term?.dispose();
   t.el.remove();
@@ -420,10 +445,126 @@ function renderTabs() {
     d.onclick = (e) => (e.target.classList.contains("close") ? closeTab(t.id) : activate(t.id));
     list.appendChild(d);
   });
-  const n = state.tabs.filter((t) => t.state === "open" && t.kind !== "sftp").length;
+  const n = state.tabs.filter((t) => t.state === "open" && !t.kind).length;
   $("sb-sessions").textContent = `${n} session${n > 1 ? "s" : ""}`;
   $("btn-split").classList.toggle("on", state.split);
   $("sessions").classList.toggle("split", state.split && state.tabs.length > 1);
+}
+
+// ---------- Commandes groupées ----------
+
+const PARALLEL = [1, 2, 4, 8, 16];
+const TIMEOUTS = [[30, "30 s"], [60, "1 min"], [300, "5 min"], [600, "10 min"], [1800, "30 min"]];
+
+/** Formulaire de lancement sur les hôtes cochés. */
+function batchForm() {
+  const ids = [...state.marked];
+  if (!ids.length) { message("Cochez d'abord des hôtes ou une catégorie."); return; }
+  const names = ids.map((id) => findHost(id)?.name).filter(Boolean);
+  const shown = names.slice(0, 6).join(", ") + (names.length > 6 ? "…" : "");
+  modal(`⚡ Lancer une commande sur ${ids.length} machine${ids.length > 1 ? "s" : ""}`, `
+    <form class="grid2">
+      <label class="span2">Commande<input name="command" value="${esc(state.lastCommand)}" placeholder="apt update" class="mono-input"></label>
+      <label>En parallèle<select name="parallel">${PARALLEL.map((n) => `<option ${n === 4 ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+      <label>Délai max<select name="timeout">${TIMEOUTS.map(([v, l]) => `<option value="${v}" ${v === 600 ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <div class="span2 muted">Cibles : ${esc(shown)} · utilisateur de chaque fiche</div>
+    </form>`, async (f) => {
+    const command = String(f.get("command") || "").trim();
+    if (!command) throw new Error("commande vide");
+    state.lastCommand = command;
+    const args = { hostIds: ids, command, parallel: Number(f.get("parallel")), timeout: Number(f.get("timeout")) };
+    const launch = async () => openBatch(await call("batch_start", args), command, ids.length);
+    if (await call("batch_needs_confirmation", { command })) {
+      setTimeout(() => confirmBox(`Lancer « ${command} » sur ${ids.length} machine(s) ? Cette commande peut les modifier.`, launch), 0);
+    } else {
+      await launch();
+    }
+  }, "Lancer");
+}
+
+/** Onglet de résultats d'une commande groupée. */
+function openBatch(batchId, command, count) {
+  const id = state.nextTab++;
+  const el = document.createElement("div");
+  el.className = "term batch";
+  $("sessions").appendChild(el);
+  $("welcome").hidden = true;
+  const short = command.length > 24 ? command.slice(0, 24) + "…" : command;
+  const tab = { id, kind: "batch", batch: batchId, el, state: "connecting", selected: null,
+    host: { name: `⚡ ${short} — ${count} machine${count > 1 ? "s" : ""}` } };
+  state.tabs.push(tab);
+  el.addEventListener("mousedown", () => { if (state.active !== id) activate(id); });
+  activate(id);
+  pollBatch(tab);
+}
+
+async function pollBatch(tab) {
+  if (!state.tabs.includes(tab)) return;
+  let v;
+  try {
+    v = await invoke("batch_state", { id: tab.batch, selected: tab.selected });
+  } catch (err) {
+    tab.el.innerHTML = `<div class="files-msg bad">${esc(err)}</div>`;
+    return;
+  }
+  if (tab.selected === null && v.hosts.length) {
+    tab.selected = v.hosts[0].id;
+    v = await invoke("batch_state", { id: tab.batch, selected: tab.selected });
+  }
+  renderBatch(tab, v);
+  const st = v.finished ? "open" : "connecting";
+  if (st !== tab.state) { tab.state = st; renderTabs(); }
+  if (!v.finished) setTimeout(() => pollBatch(tab), 600);
+}
+
+const BATCH_STATE = {
+  queued: ["◌ en attente", ""], running: ["⏳ en cours", "warn"], ok: ["✓ terminé", "ok"],
+  failed: ["✗ échec", "bad"], unreachable: ["⊘ injoignable", "bad"],
+};
+
+function renderBatch(tab, v) {
+  const sel = v.hosts.find((h) => h.id === tab.selected);
+  const rows = v.hosts.map((h) => {
+    const [label, cls] = BATCH_STATE[h.state];
+    const bad = h.state === "failed" || h.state === "unreachable";
+    return `<tr data-id="${h.id}" class="${h.id === tab.selected ? "sel" : ""}"><td><b>${esc(h.name)}</b></td><td class="${cls}">${label}</td><td>${h.code ?? "—"}</td><td>${h.duration ?? "—"}</td><td class="${bad ? "bad" : "muted"}">${esc(h.last_line)}</td></tr>`;
+  }).join("");
+  let end = "";
+  if (sel?.state === "ok") end = `\n<span class="ok">✓ code de sortie 0</span>`;
+  else if (sel?.state === "failed") end = `\n<span class="bad">✗ code de sortie ${sel.code ?? "?"}</span>`;
+  else if (sel?.state === "unreachable") end = `\n<span class="bad">⊘ ${esc(sel.last_line)}</span>`;
+  const out = tab.el.querySelector(".batch-out");
+  const atBottom = !out || out.scrollTop + out.clientHeight >= out.scrollHeight - 20;
+  tab.el.innerHTML = `
+    <div class="batch-head"><span class="muted">Commande</span><span class="cmd">${esc(v.command)}</span>
+      <span class="muted">· utilisateur de chaque fiche · ${v.parallel} en parallèle · délai ${v.timeout}</span>
+      <span class="spacer"></span>
+      <button class="ghost" data-act="rerun" ${v.failed + v.unreachable ? "" : "disabled"}>↻ Relancer les échecs</button>
+      <button class="ghost" data-act="save">⇩ Enregistrer les sorties</button></div>
+    <div class="chips"><span class="chip ok">✓ ${v.ok} réussie(s)</span><span class="chip bad">✗ ${v.failed} échec(s)</span>
+      <span class="chip bad">⊘ ${v.unreachable} injoignable(s)</span>
+      <span class="chip ${v.finished ? "muted" : "warn"}">${v.finished ? `terminée en ${v.elapsed}` : `⏳ ${v.running} en cours, ${v.queued} en attente · ${v.elapsed}`}</span></div>
+    <table class="batch-list"><tr><th>Machine</th><th>État</th><th>Code</th><th>Durée</th><th>Dernière ligne</th></tr>${rows}</table>
+    <div class="muted">Sortie de <b style="color:var(--text)">${esc(sel?.name ?? "")}</b></div>
+    <pre class="batch-out">${esc(sel?.output ?? "")}${end}</pre>`;
+  const pre = tab.el.querySelector(".batch-out");
+  if (atBottom) pre.scrollTop = pre.scrollHeight;
+  tab.el.querySelectorAll("tr[data-id]").forEach((tr) => {
+    tr.onclick = async () => {
+      tab.selected = Number(tr.dataset.id);
+      renderBatch(tab, await invoke("batch_state", { id: tab.batch, selected: tab.selected }));
+    };
+  });
+  tab.el.querySelector('[data-act="save"]').onclick = async () => {
+    try {
+      message(`Sorties enregistrées dans ${await call("batch_save", { id: tab.batch })}.`);
+    } catch (err) { message(String(err), true); }
+  };
+  tab.el.querySelector('[data-act="rerun"]').onclick = async () => {
+    try {
+      openBatch(await call("batch_rerun", { id: tab.batch }), v.command, v.failed + v.unreachable);
+    } catch (err) { message(String(err), true); }
+  };
 }
 
 // ---------- SFTP ----------
@@ -555,6 +696,7 @@ async function uploadFiles(tab, files) {
 // ---------- modales ----------
 
 function modal(title, html, onOk, okLabel = "Enregistrer") {
+  $("modal-card").classList.remove("xwide");
   $("modal-title").textContent = title;
   $("modal-body").innerHTML = html;
   $("modal-error").textContent = "";
@@ -626,6 +768,123 @@ function categoryForm(existing) {
     $("cat-down").onclick = async (e) => { e.preventDefault(); await call("shift_category", { id: existing.id, delta: 1 }); await reload(); };
     $("cat-del").onclick = (e) => { e.preventDefault(); confirmBox(`Supprimer ${existing.name} et ses sous-catégories ? Les hôtes restent, sans catégorie.`, async () => { await call("delete_category", { id: existing.id }); state.selected = null; await reload(); }); };
   }
+}
+
+// ---------- sauvegarde chiffrée ----------
+
+/** Export et restauration d'une sauvegarde .rlbak, côte à côte. */
+async function backupModal() {
+  const info = await call("backup_info");
+  const c = info.counts;
+  const box = (name, label) => `<label><input type="checkbox" name="${name}" checked> ${label}</label>`;
+  modal("Sauvegarde", `
+    <div class="backup">
+      <section>
+        <h3>⇪ Exporter une sauvegarde</h3>
+        <label>Fichier<input id="bk-out" value="${esc(info.default_path)}"></label>
+        <div class="muted">Contenu</div>
+        <div class="checks">
+          ${box("hosts", `Hôtes et catégories (${c.hosts} / ${c.categories})`)}
+          ${box("credentials", `Identifiants (${c.credentials})`)}
+          ${box("ssh_keys", `Clés SSH (${c.ssh_keys})`)}
+          ${box("known_hosts", `Empreintes connues (${c.known_hosts})`)}
+          ${box("wg_profiles", `Profils WireGuard (${c.wg_profiles})`)}
+        </div>
+        <div class="grid2">
+          <label>Mot de passe de la sauvegarde<input type="password" id="bk-pw1" autocomplete="new-password"></label>
+          <label>Confirmer<input type="password" id="bk-pw2" autocomplete="new-password"></label>
+        </div>
+        <div class="info">🔒 Tout le fichier est chiffré avec ce mot de passe (Argon2id + XChaCha20-Poly1305). Il ne dépend ni de la base ni du mot de passe maître : il se restaure sur n'importe quelle installation.</div>
+        <div class="bad-line" id="bk-out-msg"></div>
+        <div class="row-end"><button id="bk-export">Exporter</button></div>
+      </section>
+      <section>
+        <h3>⇩ Restaurer une sauvegarde</h3>
+        <label>Fichier<input id="bk-in" placeholder="~/Téléchargements/rackline-sauvegarde-….rlbak"></label>
+        <label>Mot de passe de la sauvegarde<input type="password" id="bk-pw"></label>
+        <div id="bk-head"></div>
+        <div class="muted">Mode</div>
+        <div class="seg"><button id="bk-merge" class="on">Fusionner : ajouter ce qui manque</button><button id="bk-replace">Remplacer tout</button></div>
+        <div class="info" id="bk-preview">Choisissez le fichier et son mot de passe pour voir son contenu.</div>
+        <div class="row-end"><button id="bk-restore" disabled>Restaurer</button></div>
+      </section>
+    </div>`, null);
+  $("modal-card").classList.add("xwide");
+  $("modal-cancel").textContent = "Fermer";
+  const q = (id) => $(id);
+  let mode = "Merge";
+  let ready = false;
+
+  q("bk-export").onclick = async () => {
+    const out = q("bk-out-msg");
+    out.className = "bad-line";
+    out.textContent = "";
+    if (q("bk-pw1").value !== q("bk-pw2").value) { out.textContent = "Les deux mots de passe diffèrent."; return; }
+    const checked = (n) => $("modal-body").querySelector(`input[name=${n}]`).checked;
+    const contents = { hosts: checked("hosts"), credentials: checked("credentials"), ssh_keys: checked("ssh_keys"),
+      known_hosts: checked("known_hosts"), wg_profiles: checked("wg_profiles") };
+    q("bk-export").disabled = true;
+    try {
+      const summary = await call("backup_export", { path: q("bk-out").value, contents, password: q("bk-pw1").value });
+      out.className = "ok-line";
+      out.textContent = `✓ Sauvegarde enregistrée (${summary}).`;
+      message(`Sauvegarde enregistrée : ${q("bk-out").value}`);
+    } catch (e) {
+      out.textContent = String(e);
+    } finally {
+      q("bk-export").disabled = false;
+    }
+  };
+
+  const inspect = async () => {
+    ready = false;
+    q("bk-restore").disabled = true;
+    if (!q("bk-in").value.trim() || !q("bk-pw").value) return;
+    q("bk-head").innerHTML = `<span class="muted">Lecture…</span>`;
+    try {
+      const p = await call("backup_inspect", { path: q("bk-in").value, password: q("bk-pw").value, mode });
+      q("bk-head").innerHTML = `<div class="ok-line">✓ Sauvegarde du ${esc(p.created)}, faite sur ${esc(p.origin)}</div><div class="info">${esc(p.contents)}</div>`;
+      q("bk-preview").innerHTML = esc(p.preview).replace(/(\+ [^·]+)/g, '<span class="add">$1</span>');
+      ready = true;
+      q("bk-restore").disabled = false;
+    } catch (e) {
+      q("bk-head").innerHTML = `<div class="bad-line">${esc(e)}</div>`;
+      q("bk-preview").textContent = "Choisissez le fichier et son mot de passe pour voir son contenu.";
+    }
+  };
+  q("bk-in").onchange = inspect;
+  q("bk-pw").onchange = inspect;
+  q("bk-pw").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); inspect(); } };
+  const setMode = (m) => {
+    mode = m;
+    q("bk-merge").classList.toggle("on", m === "Merge");
+    q("bk-replace").classList.toggle("on", m === "Replace");
+    inspect();
+  };
+  q("bk-merge").onclick = () => setMode("Merge");
+  q("bk-replace").onclick = () => setMode("Replace");
+
+  q("bk-restore").onclick = async () => {
+    if (!ready) return;
+    const run = async () => {
+      const summary = await call("backup_restore", { path: q("bk-in").value, password: q("bk-pw").value, mode });
+      await reload();
+      message(`Restauration terminée : ${summary}.`);
+    };
+    if (mode === "Replace") {
+      confirmBox("Remplacer tout ? Pour chaque sorte d'éléments présente dans la sauvegarde (hôtes et catégories, identifiants, clés…), l'existant est d'abord effacé.", run);
+    } else {
+      q("bk-restore").disabled = true;
+      try {
+        await run();
+        $("modal").hidden = true;
+        $("modal-cancel").textContent = "Annuler";
+      } catch (e) {
+        $("modal-error").textContent = String(e);
+        q("bk-restore").disabled = false;
+      }
+    }
+  };
 }
 
 function confirmBox(text, onYes) {
@@ -751,8 +1010,11 @@ $("btn-add-cat").onclick = () => categoryForm(null);
 $("btn-import").onclick = () => importForm();
 $("btn-vault").onclick = vaultModal;
 $("btn-settings").onclick = settingsModal;
+$("btn-backup").onclick = backupModal;
 $("btn-new-tab").onclick = () => { const h = findHost(state.selected?.id); if (h) openTab(h); else message("Choisissez d'abord un hôte."); };
 $("btn-split").onclick = () => { state.split = !state.split; if (state.active) activate(state.active); else renderTabs(); };
+$("btn-batch").onclick = () => batchForm();
+$("btn-unmark").onclick = () => { state.marked.clear(); renderBulk(); renderTree(); };
 $("btn-sftp").onclick = () => { const h = findHost(state.selected?.id); if (h) openFiles(h); else message("Choisissez d'abord un hôte."); };
 $("d-connect").onclick = () => { const h = findHost(state.selected?.id); if (h) openTab(h); };
 $("d-refresh").onclick = () => { if (state.selected?.type === "host") loadMetrics(state.selected.id, true); };

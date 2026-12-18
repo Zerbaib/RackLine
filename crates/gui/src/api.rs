@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use rackline_core::backup;
 use rackline_core::config::Config;
 use rackline_core::metrics::RemoteMetrics;
 use rackline_core::model::{Host, HostKind, Id, NewHost};
@@ -36,6 +37,38 @@ pub struct GuiState {
     sftp: std::sync::Mutex<HashMap<u32, Arc<Sftp>>>,
     /// Dossier local des téléchargements SFTP.
     pub download_dir: std::sync::Mutex<PathBuf>,
+    /// Commandes groupées en cours ou terminées (par onglet).
+    batches: std::sync::Mutex<HashMap<u32, rackline_core::batch::Batch>>,
+}
+
+/// Une machine d'une commande groupée, pour la page.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BatchHostView {
+    pub id: Id,
+    pub name: String,
+    /// queued, running, ok, failed ou unreachable.
+    pub state: &'static str,
+    pub code: Option<u32>,
+    pub duration: Option<String>,
+    pub last_line: String,
+    /// Sortie complète, seulement pour la machine demandée.
+    pub output: Option<String>,
+}
+
+/// État d'une commande groupée, pour la page.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BatchView {
+    pub command: String,
+    pub parallel: usize,
+    pub timeout: String,
+    pub elapsed: String,
+    pub ok: usize,
+    pub failed: usize,
+    pub unreachable: usize,
+    pub running: usize,
+    pub queued: usize,
+    pub finished: bool,
+    pub hosts: Vec<BatchHostView>,
 }
 
 /// Session SFTP ouverte.
@@ -140,6 +173,22 @@ pub struct KeyView {
     pub public_key: String,
 }
 
+/// Compteurs pour le formulaire d'export.
+#[derive(Debug, Serialize)]
+pub struct BackupInfo {
+    pub counts: backup::Counts,
+    pub default_path: String,
+}
+
+/// Contenu et aperçu d'une sauvegarde avant restauration.
+#[derive(Debug, Serialize)]
+pub struct BackupPreview {
+    pub created: String,
+    pub origin: String,
+    pub contents: String,
+    pub preview: String,
+}
+
 /// Réglages modifiables depuis la GUI.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Settings {
@@ -171,6 +220,7 @@ impl GuiState {
             sessions: Default::default(),
             next_session: AtomicU32::new(1),
             sftp: Default::default(),
+            batches: Default::default(),
             download_dir: std::sync::Mutex::new(
                 dirs::download_dir()
                     .filter(|d| d.is_dir())
@@ -437,6 +487,135 @@ impl GuiState {
         }
     }
 
+    // ---------- Commandes groupées ----------
+
+    fn lock_batches(&self) -> std::sync::MutexGuard<'_, HashMap<u32, rackline_core::batch::Batch>> {
+        self.batches.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Vrai si la commande peut modifier les machines (confirmation).
+    pub fn batch_needs_confirmation(&self, command: &str) -> bool {
+        rackline_core::batch::needs_confirmation(command)
+    }
+
+    /// Lance `command` sur les hôtes `host_ids` ; rend l'id de la commande.
+    pub async fn batch_start(
+        &self,
+        host_ids: &[Id],
+        command: &str,
+        parallel: usize,
+        timeout_secs: u64,
+    ) -> Result<u32> {
+        let command = command.trim();
+        if command.is_empty() {
+            return Err(Error::Invalid("commande vide".into()));
+        }
+        if host_ids.is_empty() {
+            return Err(Error::Invalid("aucune machine cochée".into()));
+        }
+        let batch = self
+            .with_ws(async |ws| {
+                let all = ws.db.hosts().await?;
+                let hosts: Vec<Host> = all
+                    .into_iter()
+                    .filter(|h| host_ids.contains(&h.id))
+                    .collect();
+                Ok(ws
+                    .run_batch(&hosts, command, parallel, Duration::from_secs(timeout_secs))
+                    .await)
+            })
+            .await?;
+        let id = self.next_session.fetch_add(1, Ordering::Relaxed);
+        self.lock_batches().insert(id, batch);
+        Ok(id)
+    }
+
+    /// État de la commande ; la sortie complète de `selected` est jointe.
+    pub fn batch_state(&self, id: u32, selected: Option<Id>) -> Result<BatchView> {
+        use rackline_core::batch::{RunState, fmt_duration, fmt_timeout};
+        let mut map = self.lock_batches();
+        let b = map
+            .get_mut(&id)
+            .ok_or_else(|| Error::NotFound(format!("commande groupée {id}")))?;
+        b.pump();
+        let s = b.summary();
+        Ok(BatchView {
+            command: b.command.clone(),
+            parallel: b.parallel,
+            timeout: fmt_timeout(b.timeout.as_secs()),
+            elapsed: fmt_duration(b.started.elapsed()),
+            ok: s.ok,
+            failed: s.failed,
+            unreachable: s.unreachable,
+            running: s.running,
+            queued: s.queued,
+            finished: b.finished(),
+            hosts: b
+                .hosts
+                .iter()
+                .map(|h| BatchHostView {
+                    id: h.id,
+                    name: h.name.clone(),
+                    state: match &h.state {
+                        RunState::Queued => "queued",
+                        RunState::Running => "running",
+                        RunState::Done(Some(0)) => "ok",
+                        RunState::Done(_) => "failed",
+                        RunState::Failed(_) => "unreachable",
+                    },
+                    code: match h.state {
+                        RunState::Done(c) => c,
+                        _ => None,
+                    },
+                    duration: h.elapsed().map(fmt_duration),
+                    last_line: h.last_line(),
+                    output: (Some(h.id) == selected).then(|| h.output.clone()),
+                })
+                .collect(),
+        })
+    }
+
+    /// Relance la commande sur les échecs ; rend l'id de la nouvelle.
+    pub async fn batch_rerun(&self, id: u32) -> Result<u32> {
+        let (ids, command, parallel, timeout) = {
+            let map = self.lock_batches();
+            let b = map
+                .get(&id)
+                .ok_or_else(|| Error::NotFound(format!("commande groupée {id}")))?;
+            (b.failed_ids(), b.command.clone(), b.parallel, b.timeout)
+        };
+        if ids.is_empty() {
+            return Err(Error::Invalid("aucun échec à relancer".into()));
+        }
+        self.batch_start(&ids, &command, parallel, timeout.as_secs())
+            .await
+    }
+
+    /// Enregistre toutes les sorties dans le dossier des téléchargements.
+    pub fn batch_save(&self, id: u32) -> Result<String> {
+        let report = self
+            .lock_batches()
+            .get(&id)
+            .map(|b| b.report())
+            .ok_or_else(|| Error::NotFound(format!("commande groupée {id}")))?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let path = self
+            .download_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .join(format!("rackline-commande-{stamp}.log"));
+        std::fs::write(&path, report)?;
+        Ok(path.display().to_string())
+    }
+
+    /// Ferme l'onglet : arrête ce qui tourne encore.
+    pub fn batch_close(&self, id: u32) {
+        self.lock_batches().remove(&id);
+    }
+
     pub fn ssh_count(&self) -> usize {
         self.lock_sessions().len()
     }
@@ -631,6 +810,73 @@ impl GuiState {
             .await
     }
 
+    // ---------- sauvegarde chiffrée ----------
+
+    /// Compteurs actuels et chemin proposé pour l'export.
+    pub async fn backup_info(&self) -> Result<BackupInfo> {
+        let counts = self.with_ws(async |ws| ws.backup_counts().await).await?;
+        let dir = self
+            .download_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Ok(BackupInfo {
+            counts,
+            default_path: dir.join(backup::default_file_name()).display().to_string(),
+        })
+    }
+
+    /// Écrit une sauvegarde chiffrée ; rend un résumé de son contenu.
+    pub async fn backup_export(
+        &self,
+        path: &str,
+        contents: backup::Contents,
+        password: &str,
+    ) -> Result<String> {
+        let path = rackline_core::import::expand_home(path.trim());
+        if path.as_os_str().is_empty() {
+            return Err(Error::Invalid("fichier de sauvegarde à choisir".into()));
+        }
+        let b = self
+            .with_ws(async |ws| ws.export_backup(contents).await)
+            .await?;
+        b.write(&path, password)?;
+        Ok(b.counts().summary())
+    }
+
+    /// Ouvre une sauvegarde et calcule l'aperçu, sans rien écrire.
+    pub async fn backup_inspect(
+        &self,
+        path: &str,
+        password: &str,
+        mode: backup::Mode,
+    ) -> Result<BackupPreview> {
+        let b = read_backup(path, password)?;
+        let preview = self
+            .with_ws(async |ws| ws.restore_preview(&b, mode).await)
+            .await?;
+        Ok(BackupPreview {
+            created: b.created_at(),
+            origin: b.origin().to_owned(),
+            contents: b.counts().summary(),
+            preview: preview.summary(),
+        })
+    }
+
+    /// Restaure ; rend le bilan.
+    pub async fn backup_restore(
+        &self,
+        path: &str,
+        password: &str,
+        mode: backup::Mode,
+    ) -> Result<String> {
+        let b = read_backup(path, password)?;
+        let done = self
+            .with_ws(async |ws| ws.restore_backup(&b, mode).await)
+            .await?;
+        Ok(done.summary())
+    }
+
     pub async fn delete_credential(&self, id: Id) -> Result<()> {
         self.with_ws(async |ws| ws.db.delete_credential(id).await)
             .await
@@ -728,3 +974,11 @@ fn expand_home(p: &str) -> PathBuf {
 #[cfg(test)]
 #[path = "api_tests.rs"]
 mod tests;
+
+fn read_backup(path: &str, password: &str) -> Result<backup::Backup> {
+    let path = rackline_core::import::expand_home(path.trim());
+    if path.as_os_str().is_empty() {
+        return Err(Error::Invalid("fichier de sauvegarde à choisir".into()));
+    }
+    backup::Backup::read(&path, password)
+}

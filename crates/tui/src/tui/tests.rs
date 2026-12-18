@@ -1558,3 +1558,394 @@ fn rl_status_formats() {
     assert_eq!(status::short_uptime(5 * 3600), "5 h");
     assert_eq!(status::short_uptime(720), "12 min");
 }
+
+// --- Commandes groupées ----------------------------------------------------------
+
+async fn batch_done(app: &mut App) {
+    for _ in 0..250 {
+        app.pump_batches();
+        if app.active_batch_mut().is_some_and(|v| v.batch.finished()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("commande groupée pas finie");
+}
+
+#[tokio::test]
+async fn commande_groupee() {
+    let Some(mut app) = app().await else { return };
+    let srv = testing::ssh_server().await;
+    let h = ssh_host(&mut app, &srv).await;
+    let ferme = app
+        .ws
+        .db
+        .create_host(&rackline_core::model::NewHost {
+            name: "ferme".into(),
+            address: "127.0.0.1".into(),
+            port: 1,
+            credential_id: h.credential_id,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    app.reload().await.unwrap();
+    let select = |app: &mut App, id| {
+        app.selected = app
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Host { host, .. } if host.id == id))
+            .unwrap();
+    };
+
+    // Rien de coché : la cible est l'hôte sélectionné.
+    select(&mut app, h.id);
+    press(&mut app, &[k(KeyCode::Char('x'))]).await;
+    let Mode::Form(f) = &app.mode else {
+        panic!("pas de formulaire")
+    };
+    assert!(f.title.contains("1 machine"), "{}", f.title);
+    assert!(draw(&app).contains("Cibles : srv-test"));
+    // Commande vide refusée.
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(draw(&app).contains("commande vide"));
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+
+    // Espace coche les hôtes ; deux machines.
+    press(&mut app, &[k(KeyCode::Char(' '))]).await;
+    select(&mut app, ferme.id);
+    press(&mut app, &[k(KeyCode::Char(' '))]).await;
+    assert_eq!(app.marked.len(), 2);
+    assert!(draw(&app).contains("☑ "));
+    press(&mut app, &[k(KeyCode::Char('x'))]).await;
+    typ(&mut app, "echo bonjour").await;
+    // Lecture seule : pas de confirmation.
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(app.mode, Mode::Normal));
+    assert_eq!(app.tabs.len(), 2);
+    assert!(app.tabs[1].title.contains("echo bonjour — 2 machines"));
+    batch_done(&mut app).await;
+    let s = draw(&app);
+    for txt in [
+        "Commande : echo bonjour",
+        "4 en parallèle",
+        "✓ 1 réussie(s)",
+        "⊘ 1 injoignable(s)",
+        "terminée",
+        "✓ terminé",
+        "⊘ injoignable",
+        "Sortie de ferme",
+        "bonjour",
+    ] {
+        assert!(s.contains(txt), "{txt} absent :\n{s}");
+    }
+    // Machine suivante, sortie complète, retour.
+    press(&mut app, &[k(KeyCode::Down)]).await;
+    let s = draw(&app);
+    assert!(
+        s.contains("Sortie de srv-test") && s.contains("✓ code de sortie 0"),
+        "{s}"
+    );
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(draw(&app).contains("↵ ou Échap revenir"));
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+    press(&mut app, &[k(KeyCode::Up)]).await;
+    assert!(draw(&app).contains("Sortie de ferme"));
+
+    // Enregistrer les sorties.
+    let dir = testing::temp_dir("tui-batch");
+    std::fs::create_dir_all(&dir).unwrap();
+    app.local_dir = dir.clone();
+    press(&mut app, &[k(KeyCode::Char('s'))]).await;
+    assert!(
+        app.status.contains("Sorties enregistrées"),
+        "{}",
+        app.status
+    );
+    let file = std::fs::read_dir(&dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(
+        std::fs::read_to_string(file)
+            .unwrap()
+            .contains("===== srv-test (code 0)")
+    );
+    app.local_dir = dir.join("absent");
+    press(&mut app, &[k(KeyCode::Char('s'))]).await;
+    assert!(app.status.contains("Enregistrement impossible"));
+
+    // Relancer les échecs : un nouvel onglet avec la seule machine fermée.
+    press(&mut app, &[k(KeyCode::Char('r'))]).await;
+    assert_eq!(app.tabs.len(), 3);
+    assert!(app.tabs[2].title.contains("1 machine"));
+    batch_done(&mut app).await;
+    // Une touche inconnue de l'onglet va à l'arbre ; w ferme l'onglet.
+    press(&mut app, &[k(KeyCode::Char('?'))]).await;
+    assert!(matches!(app.mode, Mode::Help));
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+    press(&mut app, &[k(KeyCode::Char('w'))]).await;
+    assert_eq!(app.tabs.len(), 2);
+
+    // Commande qui modifie : confirmation ; n annule, o lance.
+    app.active_tab = 0;
+    press(&mut app, &[k(KeyCode::Char('x'))]).await;
+    let Mode::Form(f) = &app.mode else {
+        panic!("pas de formulaire")
+    };
+    assert_eq!(f.fields[0].value, "echo bonjour");
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, "fail now").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(
+        matches!(&app.mode, Mode::Confirm { question, .. } if question.contains("peut les modifier"))
+    );
+    assert!(draw(&app).contains("fail now"));
+    press(&mut app, &[k(KeyCode::Char('n'))]).await;
+    assert_eq!(app.tabs.len(), 2);
+    app.marked.remove(&ferme.id);
+    press(&mut app, &[k(KeyCode::Char('x'))]).await;
+    press(&mut app, &[k(KeyCode::Enter), k(KeyCode::Char('o'))]).await;
+    assert_eq!(app.tabs.len(), 3);
+    batch_done(&mut app).await;
+    let s = draw(&app);
+    assert!(
+        s.contains("✗ échec") && s.contains("✗ code de sortie 3"),
+        "{s}"
+    );
+    // Relancer : l'échec (code 3) repart.
+    press(&mut app, &[k(KeyCode::Char('r'))]).await;
+    assert_eq!(app.tabs.len(), 4);
+    batch_done(&mut app).await;
+    app.active_tab = 1;
+    press(&mut app, &[k(KeyCode::Char('r'))]).await;
+    assert_eq!(app.tabs.len(), 5);
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+    assert_eq!(app.tabs.len(), 4);
+
+    // * coche puis décoche toute la catégorie (ici : sans catégorie, rien).
+    app.marked.clear();
+    app.active_tab = 0;
+    press(&mut app, &[k(KeyCode::Char('*'))]).await;
+    assert!(app.marked.is_empty());
+    // Sur « Ce poste » : aucune machine.
+    app.selected = 0;
+    press(&mut app, &[k(KeyCode::Char('x'))]).await;
+    assert!(app.status.contains("Aucune machine"));
+}
+
+#[tokio::test]
+async fn commande_groupee_categorie() {
+    let Some(mut app) = app().await else { return };
+    seed(&mut app).await;
+    // Catégorie Homelab : tous ses hôtes, sous-catégories comprises.
+    let homelab = app.tree.find_path("Homelab").unwrap().category.id;
+    app.selected = app
+        .items
+        .iter()
+        .position(|i| matches!(i, Item::Category { id, .. } if *id == homelab))
+        .unwrap();
+    let n = app.batch_targets().len();
+    assert!(n >= 1);
+    press(&mut app, &[k(KeyCode::Char('*'))]).await;
+    assert_eq!(app.marked.len(), n);
+    assert!(app.status.contains("cochée"));
+    press(&mut app, &[k(KeyCode::Char('*'))]).await;
+    assert!(app.marked.is_empty());
+    // Espace sur une catégorie replie toujours.
+    press(&mut app, &[k(KeyCode::Char(' '))]).await;
+    assert!(app.collapsed.contains(&homelab));
+    // Plus de 4 cibles : liste coupée.
+    for i in 0..5 {
+        app.ws
+            .db
+            .create_host(&rackline_core::model::NewHost {
+                name: format!("srv-{i}"),
+                address: "10.0.0.1".into(),
+                port: 22,
+                category_id: Some(homelab),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+    app.reload().await.unwrap();
+    press(&mut app, &[k(KeyCode::Char('x'))]).await;
+    assert!(draw(&app).contains("…"));
+}
+
+fn form_note(app: &App) -> String {
+    match &app.mode {
+        Mode::Form(f) => f.note.clone().unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn form_error(app: &App) -> String {
+    match &app.mode {
+        Mode::Form(f) => f.error.clone().unwrap_or_default(),
+        other => panic!("pas de formulaire : {other:?}"),
+    }
+}
+
+/// Remplace le champ `idx` par `value` (texte ou secret).
+async fn fill(app: &mut App, idx: usize, value: &str) {
+    if let Mode::Form(f) = &mut app.mode {
+        f.focus = idx;
+    }
+    press(app, &[ctrl('u')]).await;
+    typ(app, value).await;
+}
+
+#[tokio::test]
+async fn sauvegarde_export_et_restauration() {
+    let Some(mut app) = app().await else { return };
+    app.ws
+        .db
+        .create_host(&rackline_core::model::NewHost {
+            name: "sauve1".into(),
+            address: "10.9.9.9".into(),
+            port: 22,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    app.reload().await.unwrap();
+    let dir = testing::temp_dir("tui-rlbak");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("s.rlbak").display().to_string();
+
+    // Export : formulaire, erreurs, puis fichier écrit.
+    press(&mut app, &[k(KeyCode::Char('B'))]).await;
+    let screen = draw(&app);
+    assert!(
+        screen.contains("Exporter une sauvegarde") && screen.contains("hôtes et catégories"),
+        "{screen}"
+    );
+    fill(&mut app, 1, "").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(form_error(&app).contains("à choisir"));
+    fill(&mut app, 1, &file).await;
+    fill(&mut app, 7, "sauvegarde-ok").await;
+    fill(&mut app, 8, "autre").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(form_error(&app).contains("diffèrent"));
+    fill(&mut app, 7, "court").await;
+    fill(&mut app, 8, "court").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(form_error(&app).contains("trop court"));
+    // Tout décoché : rien à sauvegarder.
+    for i in 2..=6 {
+        if let Mode::Form(f) = &mut app.mode {
+            f.focus = i;
+        }
+        press(&mut app, &[k(KeyCode::Char(' '))]).await;
+    }
+    assert!(matches!(&app.mode, Mode::Form(f) if f.fields[2].value == "☐ non"));
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(form_error(&app).contains("rien à sauvegarder"));
+    // Hôtes seulement.
+    if let Mode::Form(f) = &mut app.mode {
+        f.focus = 2;
+    }
+    press(&mut app, &[k(KeyCode::Left)]).await;
+    fill(&mut app, 7, "sauvegarde-ok").await;
+    fill(&mut app, 8, "sauvegarde-ok").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(app.mode, Mode::Normal), "{:?}", app.mode);
+    status_has(&app, "Sauvegarde enregistrée");
+    assert!(std::path::Path::new(&file).exists());
+
+    // Restauration : la bascule Action change de formulaire.
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('B')),
+            k(KeyCode::BackTab),
+            k(KeyCode::Right),
+        ],
+    )
+    .await;
+    assert!(draw(&app).contains("Restaurer une sauvegarde"));
+    fill(&mut app, 1, "").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(form_error(&app).contains("à choisir"));
+    fill(&mut app, 1, &file).await;
+    fill(&mut app, 2, "mauvais-mdp").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(
+        form_error(&app).contains("incorrect"),
+        "{}",
+        form_error(&app)
+    );
+    fill(&mut app, 2, "sauvegarde-ok").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    let note = form_note(&app);
+    assert!(
+        note.contains("✓ sauvegarde du") && note.contains("déjà présent"),
+        "{note}"
+    );
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(app.mode, Mode::Normal));
+    status_has(&app, "Restauration terminée");
+
+    // Remplacer tout : l'hôte supprimé entre-temps revient.
+    let h = app.ws.db.host_by_name("sauve1").await.unwrap();
+    app.ws.db.delete_host(h.id).await.unwrap();
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('B')),
+            k(KeyCode::BackTab),
+            k(KeyCode::Right),
+        ],
+    )
+    .await;
+    fill(&mut app, 1, &file).await;
+    fill(&mut app, 2, "sauvegarde-ok").await;
+    if let Mode::Form(f) = &mut app.mode {
+        f.focus = 3;
+    }
+    press(&mut app, &[k(KeyCode::Right), k(KeyCode::Enter)]).await;
+    assert!(form_note(&app).contains("+ "), "{}", form_note(&app));
+    // Échap abandonne l'aperçu.
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+    assert!(app.pending_restore.is_none());
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('B')),
+            k(KeyCode::BackTab),
+            k(KeyCode::Right),
+        ],
+    )
+    .await;
+    fill(&mut app, 1, &file).await;
+    fill(&mut app, 2, "sauvegarde-ok").await;
+    if let Mode::Form(f) = &mut app.mode {
+        f.focus = 3;
+    }
+    press(
+        &mut app,
+        &[k(KeyCode::Right), k(KeyCode::Enter), k(KeyCode::Enter)],
+    )
+    .await;
+    status_has(&app, "Restauration terminée");
+    assert!(app.ws.db.host_by_name("sauve1").await.is_ok());
+
+    // Retour à l'export depuis la restauration.
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('B')),
+            k(KeyCode::BackTab),
+            k(KeyCode::Right),
+        ],
+    )
+    .await;
+    press(&mut app, &[k(KeyCode::BackTab), k(KeyCode::Right)]).await;
+    assert!(draw(&app).contains("Exporter une sauvegarde"));
+    let _ = std::fs::remove_dir_all(dir);
+}

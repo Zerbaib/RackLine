@@ -4,6 +4,8 @@
 //! de l'hôte à droite, barre d'état en bas.
 
 mod app;
+mod backup;
+mod batch;
 mod files;
 pub mod status;
 mod term;
@@ -253,6 +255,7 @@ async fn run_app<B: Backend>(
         let area = ui::term_area(Rect::new(0, 0, size.width, size.height));
         app.resize_terms(area.width, area.height);
         app.pump_sessions();
+        app.pump_batches();
         app.pump_metrics();
         app.request_metrics(false).await;
         terminal.draw(|f| ui::draw(f, app))?;
@@ -315,6 +318,12 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
             _ => Mode::Search,
         },
         Mode::Confirm { question, action } => match k.code {
+            KeyCode::Char('o') | KeyCode::Char('y') if action == Confirm::Batch => {
+                if let Some(p) = app.pending_batch.take() {
+                    app.launch_batch(p).await;
+                }
+                Mode::Normal
+            }
             KeyCode::Char('o') | KeyCode::Char('y') if action == Confirm::DeleteRemote => {
                 if let Some(b) = app.active_files_mut() {
                     app.status = b.delete().await.unwrap_or_else(|e| e.to_string());
@@ -329,7 +338,7 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
                     Confirm::DeleteCategory(id) => app.ws.db.delete_category(id).await,
                     Confirm::DeleteCredential(id) => app.ws.db.delete_credential(id).await,
                     Confirm::DeleteKey(id) => app.ws.db.delete_ssh_key(id).await,
-                    Confirm::DeleteRemote => Ok(()),
+                    Confirm::DeleteRemote | Confirm::Batch => Ok(()),
                 };
                 app.status = match r {
                     Ok(()) => "Supprimé.".into(),
@@ -371,9 +380,61 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
                 _ => Mode::Vault { selected },
             }
         }
+        Mode::Form(mut form) if form.kind == FormKind::Backup => {
+            let action = form.fields[0].value.clone();
+            match form_key(&mut form, k) {
+                FormAction::Cancel => {
+                    app.pending_restore = None;
+                    Mode::Normal
+                }
+                FormAction::Stay if form.fields[0].value != action => {
+                    Mode::Form(app.backup_form(form.fields[0].value == "exporter").await)
+                }
+                FormAction::Stay => Mode::Form(form),
+                FormAction::Submit => match app.backup_submit(&mut form).await {
+                    Ok(Some(msg)) => {
+                        app.status = msg;
+                        Mode::Normal
+                    }
+                    Ok(None) => Mode::Form(form),
+                    Err(e) => {
+                        form.error = Some(e);
+                        Mode::Form(form)
+                    }
+                },
+            }
+        }
         Mode::Form(mut form) => match form_key(&mut form, k) {
             FormAction::Cancel => Mode::Normal,
             FormAction::Stay => Mode::Form(form),
+            FormAction::Submit if form.kind == FormKind::Batch => {
+                let read = app.read_batch_form(&form);
+                if let Ok(p) = &read {
+                    app.last_command = p.command.clone();
+                }
+                match read {
+                    Err(e) => {
+                        form.error = Some(e);
+                        Mode::Form(form)
+                    }
+                    Ok(p) if rackline_core::batch::needs_confirmation(&p.command) => {
+                        let question = format!(
+                            "Lancer « {} » sur {} machine(s) ? Cette commande peut les modifier.",
+                            p.command,
+                            p.hosts.len()
+                        );
+                        app.pending_batch = Some(p);
+                        Mode::Confirm {
+                            question,
+                            action: Confirm::Batch,
+                        }
+                    }
+                    Ok(p) => {
+                        app.launch_batch(p).await;
+                        Mode::Normal
+                    }
+                }
+            }
             FormAction::Submit => match app.submit(&form).await {
                 Ok(msg) => {
                     app.status = msg;
@@ -404,7 +465,7 @@ fn form_key(form: &mut Form, k: KeyEvent) -> FormAction {
         KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % n,
         KeyCode::BackTab | KeyCode::Up => form.focus = (form.focus + n - 1) % n,
         KeyCode::Left if field.choices.is_some() => field.cycle(-1),
-        KeyCode::Right if field.choices.is_some() => field.cycle(1),
+        KeyCode::Right | KeyCode::Char(' ') if field.choices.is_some() => field.cycle(1),
         KeyCode::Backspace if field.choices.is_none() => {
             field.value.pop();
         }
@@ -468,6 +529,13 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
         files_key(app, k, alt).await;
         return;
     }
+    if !alt
+        && let Some(v) = app.active_batch_mut()
+        && let Some(action) = v.key(k.code)
+    {
+        batch_action(app, action).await;
+        return;
+    }
     if alt {
         return;
     }
@@ -478,6 +546,7 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
         KeyCode::Char('v') => app.mode = Mode::Vault { selected: 0 },
         KeyCode::Char('S') => app.mode = Mode::Form(app.settings_form()),
         KeyCode::Char('I') => app.mode = Mode::Form(app.import_form()),
+        KeyCode::Char('B') => app.mode = Mode::Form(app.backup_form(true).await),
         KeyCode::Char('[') | KeyCode::Char(']') => {
             if let Some(Item::Category { id, .. }) = app.selected_item().cloned() {
                 let delta = if k.code == KeyCode::Char('[') { -1 } else { 1 };
@@ -502,6 +571,15 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
         KeyCode::Up | KeyCode::Char('k') => app.move_selection(-1),
         KeyCode::Home | KeyCode::Char('h') => app.selected = 0,
         KeyCode::End => app.selected = app.items.len().saturating_sub(1),
+        KeyCode::Char(' ') if app.selected_host().is_some() => app.toggle_mark(false),
+        KeyCode::Char('*') => app.toggle_mark(true),
+        KeyCode::Char('x') => match app.batch_form() {
+            Some(form) => app.mode = Mode::Form(form),
+            None => {
+                app.status =
+                    "Aucune machine : cochez des hôtes (Espace) ou choisissez une catégorie.".into()
+            }
+        },
         KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right => app.toggle_collapse(),
         KeyCode::Char('/') => app.mode = Mode::Search,
         KeyCode::F(5) => {
@@ -640,6 +718,53 @@ fn normalize(k: KeyEvent) -> KeyEvent {
 }
 
 /// Touches de l'onglet SFTP.
+/// Action demandée dans un onglet de commande groupée.
+async fn batch_action(app: &mut App, action: batch::Action) {
+    match action {
+        batch::Action::None => {}
+        batch::Action::Close => app.close_active_tab("Commande groupée fermée."),
+        batch::Action::Save => {
+            let dir = app.local_dir.clone();
+            if let Some(v) = app.active_batch_mut() {
+                app.status = match v.save(&dir) {
+                    Ok(p) => format!("Sorties enregistrées dans {}.", p.display()),
+                    Err(e) => format!("Enregistrement impossible : {e}"),
+                };
+            }
+        }
+        batch::Action::Rerun => {
+            let Some(v) = app.active_batch_mut() else {
+                return;
+            };
+            let ids = v.batch.failed_ids();
+            let (command, parallel, timeout) =
+                (v.batch.command.clone(), v.batch.parallel, v.batch.timeout);
+            if ids.is_empty() {
+                app.status = "Aucun échec à relancer.".into();
+                return;
+            }
+            let hosts: Vec<_> = app
+                .tree
+                .rows()
+                .into_iter()
+                .filter_map(|r| match r {
+                    rackline_core::tree::Row::Host { host, .. } if ids.contains(&host.id) => {
+                        Some(host.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            app.launch_batch(app::PendingBatch {
+                hosts,
+                command,
+                parallel,
+                timeout,
+            })
+            .await;
+        }
+    }
+}
+
 async fn files_key(app: &mut App, k: KeyEvent, alt: bool) {
     if alt {
         if k.code == KeyCode::Char('x') {
