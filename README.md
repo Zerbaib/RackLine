@@ -90,16 +90,18 @@ Le workflow `Release` vérifie que le tag correspond aux numéros de version, co
 
 ### Dépôt APT (Debian, Ubuntu)
 
-Chaque tag publie aussi un dépôt APT signé sur GitHub Pages : <https://zerbaib.github.io/RackLine>. À ajouter une seule fois sur chaque machine :
+Chaque tag publie aussi un dépôt APT signé sur GitHub Pages : <https://zerbaib.fr/RackLine>. À ajouter une seule fois sur chaque machine :
 
 ```sh
 sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://zerbaib.github.io/RackLine/rackline.gpg | sudo tee /etc/apt/keyrings/rackline.gpg > /dev/null
-echo "deb [signed-by=/etc/apt/keyrings/rackline.gpg] https://zerbaib.github.io/RackLine stable main" \
+curl -fsSL https://zerbaib.fr/RackLine/rackline.gpg | sudo tee /etc/apt/keyrings/rackline.gpg > /dev/null
+echo "deb [signed-by=/etc/apt/keyrings/rackline.gpg] https://zerbaib.fr/RackLine stable main" \
   | sudo tee /etc/apt/sources.list.d/rackline.list
 sudo apt update
 sudo apt install rackline        # remplace aussi un .deb installé à la main
 ```
+
+L'adresse `zerbaib.github.io/RackLine` redirige vers `zerbaib.fr` : utiliser directement `https://zerbaib.fr/RackLine`, car apt refuse une redirection de HTTPS vers HTTP.
 
 Ensuite, `sudo apt update && sudo apt upgrade` installe chaque nouvelle version de Rackline (`rackline`, `rl` et `rackline-gui`). Le dépôt garde les 5 dernières versions : `sudo apt install rackline=1.2.3` revient à une version précédente.
 
