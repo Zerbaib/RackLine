@@ -8,7 +8,7 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
-## v1.6.0 (en cours)
+## v1.6.14 (18/12/2026)
 
 ```diff
 +) cœur - réglages du tunnel avec le seul coffre local (sans joindre la base) et essai d'une configuration (tunnel puis base);
