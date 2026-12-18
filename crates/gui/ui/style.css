@@ -155,3 +155,5 @@ input[type=checkbox] { width: auto; accent-color: var(--accent); }
 #poste-detail .facts { margin-top: 12px; }
 #poste-detail .meter { grid-template-columns: 56px 1fr 110px; }
 #poste-detail .meter b { white-space: nowrap; }
+button.link { background: none; border: none; color: var(--accent); padding: 0 2px; font-size: 11px; cursor: pointer; }
+button.link:hover { text-decoration: underline; }
