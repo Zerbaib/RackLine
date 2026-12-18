@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo/rackline.svg" alt="Logo Rackline" width="128"></p>
+
 # Rackline
 
 **Rackline** (commande `rackline`, alias `rl`) est un gestionnaire de connexions SSH, en interface terminal (TUI) et en interface graphique (GUI). Il liste tous les serveurs, routeurs et switchs, ouvre les sessions dans des onglets et garde toute la configuration (hôtes, catégories, identifiants, clés) dans une base MariaDB chiffrée côté client : on lance l'appli depuis n'importe quel poste et on retrouve tout, sans rien réimporter.
