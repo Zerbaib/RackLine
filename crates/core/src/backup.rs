@@ -364,11 +364,15 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    /// « + 3 hôtes · + 1 catégorie · 11 hôtes déjà présents, laissés tels quels ».
+    /// « + 3 hôtes · + 1 catégorie · 11 hôtes déjà présents, laissés tels quels »,
+    /// précédé de « existant remplacé : … » en mode « remplacer tout ».
     pub fn summary(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if !self.removed.is_empty() {
-            parts.push(format!("− {} actuels", self.removed.parts().join(", ")));
+            parts.push(format!(
+                "existant remplacé : {}",
+                self.removed.parts().join(", ")
+            ));
         }
         parts.extend(self.added.parts().into_iter().map(|p| format!("+ {p}")));
         if self.kept_hosts > 0 {
