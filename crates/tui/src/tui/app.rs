@@ -1,7 +1,7 @@
 //! État de la TUI.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rackline_core::metrics::RemoteMetrics;
 use rackline_core::poste::{Monitor, Snapshot};
@@ -121,6 +121,8 @@ pub enum FormKind {
     Import,
     /// Sauvegarde chiffrée : export ou restauration.
     Backup,
+    /// Commande groupée sur les machines cochées.
+    Batch,
 }
 
 #[derive(Debug, Clone)]
@@ -175,6 +177,17 @@ pub enum Confirm {
     DeleteKey(Id),
     /// SFTP : supprimer l'entrée sélectionnée.
     DeleteRemote,
+    /// Commande groupée qui modifie les machines (voir `pending_batch`).
+    Batch,
+}
+
+/// Commande groupée en attente de confirmation.
+#[derive(Debug, Clone)]
+pub struct PendingBatch {
+    pub hosts: Vec<Host>,
+    pub command: String,
+    pub parallel: usize,
+    pub timeout: Duration,
 }
 
 /// Onglet : l'accueil (sans session) ou une session SSH.
@@ -182,6 +195,7 @@ pub struct Tab {
     pub title: String,
     pub term: Option<super::term::Term>,
     pub files: Option<super::files::Browser>,
+    pub batch: Option<super::batch::BatchView>,
 }
 
 /// Formulaire d'un seul champ texte.
@@ -234,6 +248,12 @@ pub struct App {
     metrics_rx: mpsc::UnboundedReceiver<MetricsResult>,
     /// Sauvegarde ouverte, en attente de confirmation (second ↵).
     pub pending_restore: Option<super::backup::PendingRestore>,
+    /// Hôtes cochés pour une commande groupée.
+    pub marked: HashSet<Id>,
+    /// Commande groupée en attente de confirmation.
+    pub pending_batch: Option<PendingBatch>,
+    /// Dernière commande groupée (proposée au prochain lancement).
+    pub last_command: String,
 }
 
 impl App {
@@ -252,12 +272,16 @@ impl App {
                 files: None,
                 title: "Accueil".into(),
                 term: None,
+                batch: None,
             }],
             term_size: (80, 24),
             metrics: HashMap::new(),
             metrics_tx,
             metrics_rx,
             pending_restore: None,
+            marked: HashSet::new(),
+            pending_batch: None,
+            last_command: String::new(),
             active_tab: 0,
             status: "Prêt. ? pour l'aide.".into(),
             last_activity: Instant::now(),
@@ -288,6 +312,7 @@ impl App {
                     title: host.name.clone(),
                     term: Some(super::term::Term::new(shell, cols, rows)),
                     files: None,
+                    batch: None,
                 });
                 self.active_tab = self.tabs.len() - 1;
                 self.status = match new_key {
@@ -316,6 +341,7 @@ impl App {
                     title: format!("⇅ {}", host.name),
                     term: None,
                     files: Some(browser),
+                    batch: None,
                 });
                 self.active_tab = self.tabs.len() - 1;
                 self.status = match new_key {
@@ -626,6 +652,145 @@ impl App {
         }
     }
 
+    /// Coche ou décoche l'hôte sélectionné. Sur une catégorie (ou avec
+    /// `all`), coche toute la catégorie, ou la décoche si elle l'était déjà.
+    pub fn toggle_mark(&mut self, all: bool) {
+        let ids: Vec<Id> = match self.selected_item() {
+            Some(Item::Host { host, .. }) if !all => vec![host.id],
+            _ => self.context_hosts().iter().map(|h| h.id).collect(),
+        };
+        if ids.is_empty() {
+            return;
+        }
+        if ids.iter().all(|id| self.marked.contains(id)) {
+            for id in &ids {
+                self.marked.remove(id);
+            }
+        } else {
+            self.marked.extend(ids);
+        }
+        self.status = format!("{} machine(s) cochée(s).", self.marked.len());
+    }
+
+    /// Hôtes de la catégorie du contexte (sous-catégories comprises).
+    fn context_hosts(&self) -> Vec<Host> {
+        self.context_category()
+            .and_then(|id| self.tree.path_of(id))
+            .and_then(|p| self.tree.find_path(&p))
+            .map(|n| Tree::all_hosts(n).into_iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Cibles d'une commande groupée : les hôtes cochés, sinon l'hôte
+    /// sélectionné, sinon ceux de la catégorie sélectionnée.
+    pub fn batch_targets(&self) -> Vec<Host> {
+        if !self.marked.is_empty() {
+            return self
+                .tree
+                .rows()
+                .into_iter()
+                .filter_map(|r| match r {
+                    Row::Host { host, .. } if self.marked.contains(&host.id) => Some(host.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+        match self.selected_item() {
+            Some(Item::Host { host, .. }) => vec![host.clone()],
+            _ => self.context_hosts(),
+        }
+    }
+
+    /// Formulaire de lancement d'une commande groupée.
+    pub fn batch_form(&self) -> Option<Form> {
+        use rackline_core::batch::{PARALLEL_CHOICES, TIMEOUT_CHOICES, fmt_timeout};
+        let targets = self.batch_targets();
+        if targets.is_empty() {
+            return None;
+        }
+        let mut names: Vec<&str> = targets.iter().take(4).map(|h| h.name.as_str()).collect();
+        if targets.len() > 4 {
+            names.push("…");
+        }
+        Some(Form {
+            kind: FormKind::Batch,
+            title: format!(" ⚡ Lancer une commande sur {} machine(s) ", targets.len()),
+            fields: vec![
+                Field::text("Commande", self.last_command.clone()),
+                Field::choice(
+                    "Parallèle",
+                    "4",
+                    PARALLEL_CHOICES.iter().map(|n| n.to_string()).collect(),
+                ),
+                Field::choice(
+                    "Délai max",
+                    "10 min",
+                    TIMEOUT_CHOICES.iter().map(|s| fmt_timeout(*s)).collect(),
+                ),
+            ],
+            focus: 0,
+            error: None,
+            note: Some(format!(
+                "Cibles : {} · utilisateur de chaque fiche",
+                names.join(", ")
+            )),
+        })
+    }
+
+    /// Lit le formulaire de commande groupée.
+    pub fn read_batch_form(&self, form: &Form) -> Result<PendingBatch, String> {
+        use rackline_core::batch::{TIMEOUT_CHOICES, fmt_timeout};
+        let command = form.fields[0].value.trim().to_owned();
+        if command.is_empty() {
+            return Err("commande vide".into());
+        }
+        let parallel = form.fields[1].value.parse().unwrap_or(4);
+        let timeout = TIMEOUT_CHOICES
+            .iter()
+            .find(|s| fmt_timeout(**s) == form.fields[2].value)
+            .copied()
+            .unwrap_or(600);
+        Ok(PendingBatch {
+            hosts: self.batch_targets(),
+            command,
+            parallel,
+            timeout: Duration::from_secs(timeout),
+        })
+    }
+
+    /// Lance la commande groupée dans un nouvel onglet.
+    pub async fn launch_batch(&mut self, p: PendingBatch) {
+        let batch = self
+            .ws
+            .run_batch(&p.hosts, &p.command, p.parallel, p.timeout)
+            .await;
+        self.last_command = p.command.clone();
+        self.tabs.push(Tab {
+            title: super::batch::tab_title(&p.command, p.hosts.len()),
+            term: None,
+            files: None,
+            batch: Some(super::batch::BatchView::new(batch)),
+        });
+        self.active_tab = self.tabs.len() - 1;
+        self.status = format!("Commande lancée sur {} machine(s).", p.hosts.len());
+    }
+
+    /// Range les événements des commandes groupées. Vrai si quelque chose
+    /// a changé.
+    pub fn pump_batches(&mut self) -> bool {
+        let mut changed = false;
+        for t in &mut self.tabs {
+            if let Some(v) = &mut t.batch {
+                changed |= v.batch.pump();
+            }
+        }
+        changed
+    }
+
+    pub fn active_batch_mut(&mut self) -> Option<&mut super::batch::BatchView> {
+        self.tabs.get_mut(self.active_tab)?.batch.as_mut()
+    }
+
     pub fn toggle_collapse(&mut self) {
         if let Some(Item::Category { id, .. }) = self.selected_item() {
             let id = *id;
@@ -805,6 +970,8 @@ impl App {
     pub async fn submit(&mut self, form: &Form) -> Result<String, String> {
         let v = |i: usize| form.fields[i].value.trim().to_owned();
         match &form.kind {
+            // Traitée à part : elle peut demander une confirmation.
+            FormKind::Batch => Err("commande groupée : formulaire traité à part".into()),
             FormKind::AddHost | FormKind::EditHost(_) => {
                 let port: u16 = v(2).parse().map_err(|_| "port invalide".to_owned())?;
                 let kind: HostKind = v(3)

@@ -5,6 +5,7 @@
 //! WireGuard optionnel, le client SSH et la collecte des métriques.
 
 pub mod backup;
+pub mod batch;
 pub mod config;
 pub mod db;
 pub mod error;
