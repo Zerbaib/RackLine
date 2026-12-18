@@ -14,6 +14,7 @@ use rackline_core::config::Config;
 use rackline_core::metrics::RemoteMetrics;
 use rackline_core::model::{Host, HostKind, Id, NewHost};
 use rackline_core::poste::{Monitor, Snapshot};
+use rackline_core::sftp::{Entry as SftpEntry, Sftp};
 use rackline_core::ssh::{ShellEvent, ShellWriter};
 use rackline_core::tree::Tree;
 use rackline_core::workspace::Workspace;
@@ -30,6 +31,19 @@ pub struct GuiState {
     /// ouvertes quand il se verrouille.
     sessions: std::sync::Mutex<HashMap<u32, ShellWriter>>,
     next_session: AtomicU32,
+    /// Sessions SFTP ouvertes (connexion gardée au verrouillage, mais
+    /// aucune opération tant que le coffre est verrouillé).
+    sftp: std::sync::Mutex<HashMap<u32, Arc<Sftp>>>,
+    /// Dossier local des téléchargements SFTP.
+    pub download_dir: std::sync::Mutex<PathBuf>,
+}
+
+/// Session SFTP ouverte.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SftpOpened {
+    pub id: u32,
+    pub home: String,
+    pub new_fingerprint: Option<String>,
 }
 
 /// Reçoit la sortie des sessions SSH (événements Tauri, ou tests).
@@ -156,6 +170,13 @@ impl GuiState {
             monitor: Mutex::new(Monitor::new()),
             sessions: Default::default(),
             next_session: AtomicU32::new(1),
+            sftp: Default::default(),
+            download_dir: std::sync::Mutex::new(
+                dirs::download_dir()
+                    .filter(|d| d.is_dir())
+                    .or_else(dirs::home_dir)
+                    .unwrap_or_else(|| PathBuf::from(".")),
+            ),
         }
     }
 
@@ -331,6 +352,88 @@ impl GuiState {
     pub fn ssh_close(&self, id: u32) {
         if let Some(w) = self.lock_sessions().remove(&id) {
             w.close();
+        }
+    }
+
+    // ---------- SFTP ----------
+
+    pub async fn sftp_open(&self, host_id: Id) -> Result<SftpOpened> {
+        let (sftp, key) = self
+            .with_ws(async |ws| {
+                let host = ws.db.host(host_id).await?;
+                ws.open_sftp(&host).await
+            })
+            .await?;
+        let id = self.next_session.fetch_add(1, Ordering::Relaxed);
+        let home = sftp.home.clone();
+        self.lock_sftp().insert(id, Arc::new(sftp));
+        Ok(SftpOpened {
+            id,
+            home,
+            new_fingerprint: key.map(|k| format!("{} {}", k.key_type, k.fingerprint)),
+        })
+    }
+
+    fn lock_sftp(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Arc<Sftp>>> {
+        self.sftp.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Session SFTP, seulement coffre ouvert (compte comme une activité).
+    async fn sftp_session(&self, id: u32) -> Result<Arc<Sftp>> {
+        self.with_ws(async |_| Ok(())).await?;
+        self.lock_sftp()
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound(format!("session SFTP {id}")))
+    }
+
+    pub async fn sftp_list(&self, id: u32, path: &str) -> Result<Vec<SftpEntry>> {
+        self.sftp_session(id).await?.list(path).await
+    }
+
+    /// Télécharge dans le dossier des téléchargements ; rend le chemin local.
+    pub async fn sftp_download(&self, id: u32, path: &str) -> Result<String> {
+        let s = self.sftp_session(id).await?;
+        let name = path
+            .rsplit('/')
+            .next()
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| Error::Invalid("chemin distant invalide".into()))?;
+        let dir = self
+            .download_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let local = dir.join(name);
+        s.download(path, &local).await?;
+        Ok(local.display().to_string())
+    }
+
+    /// Envoie un fichier lu par la page (glisser-déposer ou sélecteur).
+    pub async fn sftp_upload(&self, id: u32, dir: &str, name: &str, data: &[u8]) -> Result<()> {
+        if name.is_empty() || name.contains('/') {
+            return Err(Error::Invalid("nom de fichier invalide".into()));
+        }
+        let s = self.sftp_session(id).await?;
+        s.write(&rackline_core::sftp::join(dir, name), data).await
+    }
+
+    pub async fn sftp_mkdir(&self, id: u32, path: &str) -> Result<()> {
+        self.sftp_session(id).await?.mkdir(path).await
+    }
+
+    pub async fn sftp_rename(&self, id: u32, from: &str, to: &str) -> Result<()> {
+        self.sftp_session(id).await?.rename(from, to).await
+    }
+
+    pub async fn sftp_remove(&self, id: u32, path: &str, is_dir: bool) -> Result<()> {
+        self.sftp_session(id).await?.remove(path, is_dir).await
+    }
+
+    pub async fn sftp_close(&self, id: u32) {
+        let s = self.lock_sftp().remove(&id);
+        if let Some(s) = s.and_then(|s| Arc::try_unwrap(s).ok()) {
+            s.close().await;
         }
     }
 
