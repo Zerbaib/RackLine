@@ -38,6 +38,28 @@ Workspace Cargo en Rust :
 
 ## Installation
 
+### Dépendances de compilation
+
+Deux scripts installent tout ce qu'il faut pour compiler la TUI et la GUI : outils de compilation C/C++, bibliothèques de la GUI (Tauri) et Rust 1.89 minimum via rustup. Ce qui est déjà présent est sauté.
+
+Linux (Debian, Ubuntu, Fedora, AlmaLinux / Rocky / RHEL, Arch, openSUSE, Alpine), avec votre utilisateur habituel (les paquets passent par sudo) :
+
+```sh
+scripts/install-deps.sh              # --yes : sans question, --tests : sftp-server + MariaDB
+                                     # --sans-rust, --dry-run : affiche sans exécuter
+```
+
+Windows 10/11, dans PowerShell (winget requis) :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-deps.ps1
+# -Tests : MariaDB Server, -SansRust, -DryRun : affiche sans exécuter
+```
+
+Sous Windows, le script installe Visual Studio Build Tools (outils C++ et SDK Windows), le runtime WebView2 et rustup (chaîne `stable-msvc`). Ouvrez une nouvelle console ensuite pour que `cargo` soit dans le PATH.
+
+### Compiler et installer
+
 ```sh
 cargo install --path crates/tui      # installe rackline et rl
 cargo install --path crates/gui      # installe rackline-gui
