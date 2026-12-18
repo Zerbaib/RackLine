@@ -494,3 +494,43 @@ async fn transferts_sftp() {
     ));
     std::fs::remove_dir_all(dl).unwrap();
 }
+
+#[tokio::test]
+async fn importer_des_hotes() {
+    let Some(s) = state().await else { return };
+    let dir = testing::temp_dir("gui-import");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config"),
+        "Host lab1\n HostName 10.2.0.1\n Port 2201\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("vide"), "").unwrap();
+    let p = |n: &str| dir.join(n).display().to_string();
+    assert!(s.import_hosts("putty", &p("config"), None).await.is_err());
+    assert!(
+        s.import_hosts("~/.ssh/config", &p("absent"), None)
+            .await
+            .is_err()
+    );
+    assert!(
+        s.import_hosts("~/.ssh/config", &p("vide"), None)
+            .await
+            .is_err()
+    );
+    let cat = s.create_category(None, "Import").await.unwrap();
+    let r = s
+        .import_hosts("~/.ssh/config", &p("config"), Some(cat))
+        .await
+        .unwrap();
+    assert_eq!(r.created, ["lab1"]);
+    let tree = s.tree().await.unwrap();
+    let h = &tree.roots[0].hosts[0];
+    assert_eq!((h.name.as_str(), h.port), ("lab1", 2201));
+    s.lock().await;
+    assert!(matches!(
+        s.import_hosts("~/.ssh/config", &p("config"), None).await,
+        Err(Error::Locked)
+    ));
+    std::fs::remove_dir_all(dir).unwrap();
+}

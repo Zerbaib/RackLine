@@ -104,4 +104,10 @@ Chaque ligne suit le format `X) partie - description;` :
 +) gui - onglet SFTP (bouton ⇅ SFTP) avec double-clic, actions par ligne et glisser-déposer;
 +) sftp - connexion gardée au verrouillage, opérations refusées tant que le coffre est fermé;
 +) tests - serveur SSH de test relayant le sous-système sftp vers le sftp-server d'OpenSSH;
++) import - hôtes depuis ~/.ssh/config (Host, HostName, Port, User, IdentityFile), jokers et Match ignorés;
++) import - hôtes SSH depuis un export mRemoteNG, dossiers repris en sous-catégories, autres protocoles ignorés;
++) import - clés IdentityFile importées au coffre une seule fois, utilisateurs reliés aux identifiants existants;
++) import - hôtes déjà présents ignorés, mots de passe jamais importés, fichier mRemoteNG chiffré refusé;
++) tui - import d'hôtes (touche I) avec choix de la source, du fichier et de la catégorie;
++) gui - import d'hôtes (bouton ⇩) avec bilan;
 ```

@@ -645,10 +645,6 @@ impl App {
     /// Formulaire d'import d'hôtes.
     pub fn import_form(&self) -> Form {
         use rackline_core::import::Source;
-        let target = self
-            .context_category()
-            .and_then(|id| self.tree.path_of(id))
-            .unwrap_or_else(|| "/".into());
         Form {
             kind: FormKind::Import,
             title: " Importer des hôtes ".into(),
@@ -659,7 +655,7 @@ impl App {
                     Source::ALL.iter().map(|s| (*s).to_owned()).collect(),
                 ),
                 Field::text("Fichier", Source::SshConfig.default_path()),
-                Field::choice("Catégorie", target, self.category_paths()),
+                Field::choice("Catégorie", "/", self.category_paths()),
             ],
             focus: 0,
             error: None,

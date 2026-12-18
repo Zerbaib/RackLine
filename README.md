@@ -21,6 +21,7 @@
 | Métriques sans agent (Linux, Proxmox, RouterOS) | ✅ |
 | Tunnel WireGuard intégré, optionnel (sans root ni interface réseau) | ✅ |
 | Transferts de fichiers SFTP (TUI et GUI) | ✅ |
+| Import depuis `~/.ssh/config` et mRemoteNG | ✅ |
 
 Hôtes pris en charge : Linux (Debian, Ubuntu, AlmaLinux…), Proxmox, MikroTik RouterOS, Cisco IOS, SwOS.
 
@@ -74,6 +75,7 @@ Arbre des hôtes à gauche, onglets et fiche de l'hôte à droite, barre d'état
 | `d` | Supprimer (avec confirmation) |
 | `v` | Coffre : identifiants et clés SSH |
 | `S` | Réglages : tunnel WireGuard, délai de verrouillage |
+| `I` | Importer des hôtes (`~/.ssh/config`, mRemoteNG) |
 | `F5` | Recharger depuis la base |
 | `m` | Relever les métriques de l'hôte |
 | `L` | Verrouiller le coffre |
@@ -102,6 +104,22 @@ Dans les formulaires : `Tab` / `↓` champ suivant, `←` `→` pour les listes 
 | TUI | GUI |
 |---|---|
 | ![Session SSH dans la TUI](docs/captures/tui-ssh.png) | ![Session SSH dans la GUI](docs/captures/gui-ssh.png) |
+
+## Import d'hôtes
+
+Les hôtes existants se reprennent depuis `~/.ssh/config` ou depuis un export mRemoteNG (`confCons.xml`).
+
+- **TUI :** touche `I`. **GUI :** bouton « ⇩ » à côté de « + Catégorie ».
+- On choisit la source, le fichier et la catégorie cible (la racine par défaut).
+- **`~/.ssh/config` :** un hôte par bloc `Host`. Les jokers (`Host *`), `Match` et `Include` sont ignorés. `HostName`, `Port`, `User` et le premier `IdentityFile` sont repris. Un `ProxyJump` est signalé dans les notes, sans être repris.
+- **mRemoteNG :** les connexions SSH1/SSH2 sont reprises, les autres protocoles (RDP, VNC…) sont ignorés. Les dossiers deviennent des sous-catégories, et la description va dans les notes. Un fichier entièrement chiffré est refusé : il faut l'exporter sans chiffrement complet.
+- **Clés :** une clé `IdentityFile` lisible (format OpenSSH, avec son `.pub`) est importée dans le coffre, une seule fois, puis associée aux hôtes qui l'utilisent.
+- **Utilisateurs :** l'utilisateur est relié à l'identifiant du coffre qui a le même nom d'utilisateur. S'il n'y en a pas, il est noté dans la fiche et le bilan liste les hôtes concernés.
+- **Ce qui n'est jamais importé :** les mots de passe. Un hôte dont le nom existe déjà est ignoré, donc on peut relancer l'import sans créer de doublons.
+
+![TUI : import mRemoteNG](docs/captures/tui-import.png)
+
+![GUI : après import](docs/captures/gui-import.png)
 
 ## Transferts de fichiers (SFTP)
 
