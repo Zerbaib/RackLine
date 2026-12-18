@@ -211,6 +211,42 @@ fn draw_tree(f: &mut Frame, app: &App, area: Rect) {
     f.render_stateful_widget(list, area, &mut state);
 }
 
+/// Cadre d'un onglet de session : shell ou SFTP. Le cadre actif est
+/// marqué ● et souligné en couleur quand la vue est divisée.
+fn draw_tab(f: &mut Frame, app: &App, i: usize, area: Rect) {
+    let tab = &app.tabs[i];
+    let active = i == app.active_tab;
+    let mark = if app.split && active { "● " } else { "" };
+    let hint = if app.split {
+        "Alt+O autre cadre · Alt+S vue simple"
+    } else {
+        "Alt+1 arbre · Alt+X fermer"
+    };
+    let title = match (&tab.term, &tab.files) {
+        (Some(t), _) => match &t.ended {
+            Some(end) => format!("{mark}{} — {end} (w ferme)", tab.title),
+            None => format!("{mark}{} — {hint}", tab.title),
+        },
+        (None, Some(b)) => format!(
+            "{mark}{} — {} élément(s) · {hint}",
+            tab.title,
+            b.entries.len()
+        ),
+        (None, None) => tab.title.clone(),
+    };
+    let mut bl = block(&title);
+    if app.split && active {
+        bl = bl.border_style(Style::default().fg(ACCENT));
+    }
+    let inner = bl.inner(area);
+    f.render_widget(bl, area);
+    if let Some(t) = &tab.term {
+        super::term::render(t.parser.screen(), inner, f.buffer_mut());
+    } else if let Some(b) = &tab.files {
+        super::files::render(b, inner, f.buffer_mut());
+    }
+}
+
 fn draw_right(f: &mut Frame, app: &App, area: Rect) {
     let [tabs_area, content] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).areas(area);
@@ -229,28 +265,21 @@ fn draw_right(f: &mut Frame, app: &App, area: Rect) {
         tabs_area,
     );
 
-    if let Some(term) = app.active_term() {
-        let title = &app.tabs[app.active_tab].title;
-        let title = match &term.ended {
-            Some(end) => format!("{title} — {end} (w ferme)"),
-            None => format!("{title} — Alt+1 arbre · Alt+X fermer"),
-        };
-        let b = block(&title);
-        let inner = b.inner(content);
-        f.render_widget(b, content);
-        super::term::render(term.parser.screen(), inner, f.buffer_mut());
-        return;
-    }
-    if let Some(b) = app.active_files() {
-        let title = format!(
-            "{} — {} élément(s) · Alt+1 arbre · Alt+X fermer",
-            app.tabs[app.active_tab].title,
-            b.entries.len()
-        );
-        let bl = block(&title);
-        let inner = bl.inner(content);
-        f.render_widget(bl, content);
-        super::files::render(b, inner, f.buffer_mut());
+    if app.active_tab > 0 {
+        match app.partner_tab() {
+            Some(p) => {
+                let [a, b] = Layout::horizontal([Constraint::Percentage(50); 2]).areas(content);
+                // L'onglet actif garde sa place (à gauche s'il précède).
+                let (l, r) = if app.active_tab < p {
+                    (app.active_tab, p)
+                } else {
+                    (p, app.active_tab)
+                };
+                draw_tab(f, app, l, a);
+                draw_tab(f, app, r, b);
+            }
+            None => draw_tab(f, app, app.active_tab, content),
+        }
         return;
     }
     match app.selected_item() {
@@ -810,6 +839,8 @@ fn draw_help(f: &mut Frame) {
         ("↵", "connecter (onglet SSH)"),
         ("t", "nouvel onglet"),
         ("f", "fichiers (SFTP) de l'hôte"),
+        ("Alt+S", "vue divisée : deux sessions côte à côte"),
+        ("Alt+O", "vue divisée : passer à l'autre cadre"),
         ("Alt+1..9", "aller à l'onglet"),
         ("espace", "replier / déplier une catégorie"),
         ("/", "chercher (nom, IP, type, notes)"),
