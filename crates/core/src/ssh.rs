@@ -1,0 +1,282 @@
+//! Client SSH intégré : connexion, vérification d'empreinte et shell
+//! interactif.
+//!
+//! La clé de l'hôte est vérifiée à chaque connexion (TOFU) : la première
+//! empreinte est enregistrée, une empreinte différente ensuite bloque la
+//! connexion. Le shell tourne dans une tâche tokio : l'interface lui envoie
+//! des [`ShellCmd`] et reçoit des [`ShellEvent`]. Il ne dépend pas de
+//! l'espace de travail : une session reste ouverte quand le coffre se
+//! verrouille.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use russh::client;
+use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::{ChannelMsg, Disconnect};
+use tokio::sync::mpsc;
+use zeroize::Zeroizing;
+
+use crate::error::{Error, Result};
+
+/// Délai maximal pour joindre l'hôte.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Méthode d'authentification, essayées dans l'ordre.
+pub enum Auth {
+    Password(Zeroizing<String>),
+    /// Clé privée OpenSSH (texte).
+    Key(Zeroizing<String>),
+}
+
+/// Où et comment se connecter.
+pub struct Target {
+    pub address: String,
+    pub port: u16,
+    pub user: String,
+    pub auth: Vec<Auth>,
+}
+
+/// Clé présentée par l'hôte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostKey {
+    pub key_type: String,
+    pub fingerprint: String,
+}
+
+/// Commande envoyée au shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellCmd {
+    Data(Vec<u8>),
+    Resize(u32, u32),
+    Close,
+}
+
+/// Ce qui sort du shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellEvent {
+    Data(Vec<u8>),
+    /// Session terminée (code de sortie s'il est connu).
+    Closed(Option<u32>),
+}
+
+/// Shell interactif ouvert.
+pub struct Shell {
+    tx: mpsc::UnboundedSender<ShellCmd>,
+    pub events: mpsc::UnboundedReceiver<ShellEvent>,
+}
+
+impl Shell {
+    pub fn write(&self, data: &[u8]) {
+        let _ = self.tx.send(ShellCmd::Data(data.to_vec()));
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        let _ = self.tx.send(ShellCmd::Resize(cols.into(), rows.into()));
+    }
+
+    pub fn close(&self) {
+        let _ = self.tx.send(ShellCmd::Close);
+    }
+
+    /// Sépare l'envoi (clonable) de la réception des événements.
+    pub fn split(self) -> (ShellWriter, mpsc::UnboundedReceiver<ShellEvent>) {
+        (ShellWriter(self.tx), self.events)
+    }
+
+    /// Événements déjà arrivés, sans attendre.
+    pub fn drain(&mut self) -> Vec<ShellEvent> {
+        let mut out = Vec::new();
+        while let Ok(e) = self.events.try_recv() {
+            out.push(e);
+        }
+        out
+    }
+}
+
+/// Côté envoi d'un shell, après [`Shell::split`].
+#[derive(Clone)]
+pub struct ShellWriter(mpsc::UnboundedSender<ShellCmd>);
+
+impl ShellWriter {
+    pub fn write(&self, data: &[u8]) {
+        let _ = self.0.send(ShellCmd::Data(data.to_vec()));
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        let _ = self.0.send(ShellCmd::Resize(cols.into(), rows.into()));
+    }
+
+    pub fn close(&self) {
+        let _ = self.0.send(ShellCmd::Close);
+    }
+}
+
+/// Empreinte d'une clé publique, au format d'OpenSSH (`SHA256:…`).
+pub fn host_key(key: &PublicKeyOrCertificate) -> HostKey {
+    let key = key.public_key();
+    HostKey {
+        key_type: key.algorithm().as_str().to_owned(),
+        fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+    }
+}
+
+/// La clé présentée est-elle acceptable ? Aucune clé connue : on accepte
+/// (premier contact). Sinon elle doit correspondre à une clé connue.
+pub fn key_accepted(known: &[HostKey], presented: &HostKey) -> bool {
+    known.is_empty() || known.contains(presented)
+}
+
+struct Handler {
+    known: Vec<HostKey>,
+    seen: Arc<Mutex<Option<HostKey>>>,
+}
+
+impl client::Handler for Handler {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        key: &PublicKeyOrCertificate,
+    ) -> std::result::Result<bool, Self::Error> {
+        let k = host_key(key);
+        let ok = key_accepted(&self.known, &k);
+        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(k);
+        Ok(ok)
+    }
+}
+
+fn ssh_err(e: impl std::fmt::Display) -> Error {
+    Error::Ssh(e.to_string())
+}
+
+/// Se connecte, vérifie la clé de l'hôte, s'authentifie et ouvre un shell
+/// avec un pseudo-terminal `cols`×`rows`. Rend aussi la clé présentée,
+/// pour l'enregistrer au premier contact.
+pub async fn open_shell(
+    target: &Target,
+    known: &[HostKey],
+    cols: u16,
+    rows: u16,
+) -> Result<(Shell, HostKey)> {
+    let seen = Arc::new(Mutex::new(None));
+    let handler = Handler {
+        known: known.to_vec(),
+        seen: seen.clone(),
+    };
+    let config = Arc::new(client::Config {
+        keepalive_interval: Some(Duration::from_secs(30)),
+        ..Default::default()
+    });
+    let addr = (target.address.as_str(), target.port);
+    let connected = tokio::time::timeout(CONNECT_TIMEOUT, client::connect(config, addr, handler))
+        .await
+        .map_err(|_| {
+            Error::Ssh(format!(
+                "{}:{} injoignable (délai dépassé)",
+                target.address, target.port
+            ))
+        })?;
+    let presented = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let session = match (connected, presented.clone()) {
+        (Ok(s), _) => s,
+        (Err(_), Some(k)) if !key_accepted(known, &k) => {
+            return Err(Error::HostKeyChanged(format!(
+                "{} {}",
+                k.key_type, k.fingerprint
+            )));
+        }
+        (Err(e), _) => return Err(ssh_err(e)),
+    };
+    let presented = presented.ok_or_else(|| Error::Ssh("aucune clé d'hôte reçue".into()))?;
+
+    let mut session = session;
+    let mut authenticated = false;
+    for auth in &target.auth {
+        let res = match auth {
+            Auth::Password(pw) => session
+                .authenticate_password(&target.user, pw.as_str())
+                .await
+                .map_err(ssh_err)?,
+            Auth::Key(pem) => {
+                let key = russh::keys::decode_secret_key(pem, None)
+                    .map_err(|e| Error::Ssh(format!("clé privée illisible : {e}")))?;
+                let hash = session
+                    .best_supported_rsa_hash()
+                    .await
+                    .map_err(ssh_err)?
+                    .flatten();
+                session
+                    .authenticate_publickey(
+                        &target.user,
+                        PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+                    )
+                    .await
+                    .map_err(ssh_err)?
+            }
+        };
+        if res.success() {
+            authenticated = true;
+            break;
+        }
+    }
+    if !authenticated {
+        return Err(Error::Ssh(format!(
+            "authentification refusée pour {}",
+            target.user
+        )));
+    }
+
+    let mut channel = session.channel_open_session().await.map_err(ssh_err)?;
+    channel
+        .request_pty(false, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])
+        .await
+        .map_err(ssh_err)?;
+    channel.request_shell(false).await.map_err(ssh_err)?;
+
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut code = None;
+        loop {
+            tokio::select! {
+                msg = channel.wait() => match msg {
+                    Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                        let _ = ev_tx.send(ShellEvent::Data(data.to_vec()));
+                    }
+                    Some(ChannelMsg::ExitStatus { exit_status }) => code = Some(exit_status),
+                    Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
+                    Some(_) => {}
+                },
+                cmd = cmd_rx.recv() => match cmd {
+                    Some(ShellCmd::Data(d)) => {
+                        if channel.data_bytes(d).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(ShellCmd::Resize(c, r)) => {
+                        let _ = channel.window_change(c, r, 0, 0).await;
+                    }
+                    Some(ShellCmd::Close) | None => {
+                        let _ = channel.close().await;
+                        break;
+                    }
+                },
+            }
+        }
+        let _ = session
+            .disconnect(Disconnect::ByApplication, "", "fr")
+            .await;
+        let _ = ev_tx.send(ShellEvent::Closed(code));
+    });
+    Ok((
+        Shell {
+            tx: cmd_tx,
+            events: ev_rx,
+        },
+        presented,
+    ))
+}
+
+#[cfg(test)]
+mod tests;

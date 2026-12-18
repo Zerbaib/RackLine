@@ -18,6 +18,7 @@ const state = {
   active: null,
   split: false,
   nextTab: 1,
+  sessionTabs: new Map(), // id de session SSH → onglet
   poste: null,
 };
 
@@ -260,6 +261,7 @@ async function selectHost(id, rerender = true) {
   const access = [d.credential, d.ssh_key && `clé ${d.ssh_key}`].filter(Boolean).join(" · ");
   $("d-access").textContent = access || "—";
   $("d-fp").textContent = d.fingerprints.join("\n") || "jamais connecté";
+  $("d-forget").hidden = d.fingerprints.length === 0;
   $("d-notes").textContent = d.host.notes || "—";
 }
 
@@ -280,11 +282,46 @@ function openTab(host) {
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(el);
-  const tab = { id, host, term, fit, el };
+  const tab = { id, host, term, fit, el, session: null, state: "connecting" };
   state.tabs.push(tab);
-  term.writeln(`\x1b[36mRackline\x1b[0m — ${host.name} (${host.address}:${host.port}, ${host.kind})`);
-  term.writeln("\x1b[90mSession SSH : disponible avec le client SSH intégré (prochaine étape).\x1b[0m");
+  // Raccourcis de l'appli gardés hors du shell.
+  term.attachCustomKeyEventHandler((ev) => !(ev.type === "keydown" &&
+    ((ev.ctrlKey && ev.shiftKey && /^[kl]$/i.test(ev.key)) || (ev.altKey && /^[1-9]$/.test(ev.key)))));
+  term.onData((data) => { if (tab.session && tab.state === "open") invoke("ssh_write", { id: tab.session, data }); });
+  term.onResize(({ cols, rows }) => { if (tab.session && tab.state === "open") invoke("ssh_resize", { id: tab.session, cols, rows }); });
   activate(id);
+  connect(tab);
+}
+
+/** Ouvre (ou rouvre) la session SSH d'un onglet. */
+async function connect(tab) {
+  const { term, host } = tab;
+  tab.state = "connecting";
+  renderTabs();
+  term.writeln(`\x1b[36mRackline\x1b[0m — connexion à ${host.name} (${host.address}:${host.port})…`);
+  tab.fit.fit();
+  try {
+    const o = await invoke("ssh_open", { hostId: host.id, cols: term.cols, rows: term.rows });
+    tab.session = o.id;
+    tab.state = "open";
+    state.sessionTabs.set(o.id, tab);
+    if (o.new_fingerprint) {
+      term.writeln(`\x1b[33mPremière connexion : empreinte enregistrée (${o.new_fingerprint}).\x1b[0m`);
+    }
+  } catch (err) {
+    tab.state = "error";
+    term.writeln(`\x1b[31m${err}\x1b[0m`);
+    if (String(err).includes("empreinte SSH changée")) {
+      term.writeln("\x1b[90mSi l'hôte a été réinstallé : bouton « Oublier l'empreinte » dans sa fiche, puis Entrée.\x1b[0m");
+    } else {
+      term.writeln("\x1b[90mEntrée pour réessayer.\x1b[0m");
+    }
+    const retry = term.onKey(({ domEvent }) => {
+      if (domEvent.key === "Enter") { retry.dispose(); connect(tab); }
+    });
+  }
+  renderTabs();
+  if (state.selected?.type === "host" && state.selected.id === host.id) selectHost(host.id, false);
 }
 
 function activate(id) {
@@ -303,6 +340,7 @@ function closeTab(id) {
   const i = state.tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
   const [t] = state.tabs.splice(i, 1);
+  if (t.session) { invoke("ssh_close", { id: t.session }); state.sessionTabs.delete(t.session); }
   t.term.dispose();
   t.el.remove();
   if (state.tabs.length) activate(state.tabs[Math.max(0, i - 1)].id);
@@ -315,11 +353,12 @@ function renderTabs() {
   state.tabs.forEach((t, i) => {
     const d = document.createElement("div");
     d.className = "tab" + (t.id === state.active ? " active" : "");
-    d.innerHTML = `<span class="num">${i + 1}</span><span class="dot ok"></span>${esc(t.host.name)}<span class="close" title="Fermer">✕</span>`;
+    const dot = { open: "ok", connecting: "warn", error: "bad", closed: "" }[t.state] ?? "";
+    d.innerHTML = `<span class="num">${i + 1}</span><span class="dot ${dot}"></span>${esc(t.host.name)}<span class="close" title="Fermer">✕</span>`;
     d.onclick = (e) => (e.target.classList.contains("close") ? closeTab(t.id) : activate(t.id));
     list.appendChild(d);
   });
-  const n = state.tabs.length;
+  const n = state.tabs.filter((t) => t.state === "open").length;
   $("sb-sessions").textContent = `${n} session${n > 1 ? "s" : ""}`;
   $("btn-split").classList.toggle("on", state.split);
   $("sessions").classList.toggle("split", state.split && n > 1);
@@ -502,6 +541,14 @@ $("btn-new-tab").onclick = () => { const h = findHost(state.selected?.id); if (h
 $("btn-split").onclick = () => { state.split = !state.split; if (state.active) activate(state.active); else renderTabs(); };
 $("btn-sftp").onclick = () => message("SFTP : prévu après le client SSH.");
 $("d-connect").onclick = () => { const h = findHost(state.selected?.id); if (h) openTab(h); };
+$("d-forget").onclick = () => {
+  const h = findHost(state.selected?.id);
+  if (h) confirmBox(`Oublier l'empreinte de ${h.name} ? La prochaine connexion enregistrera la nouvelle clé.`, async () => {
+    await call("forget_host_keys", { hostId: h.id });
+    await selectHost(h.id, false);
+    message("Empreinte oubliée.");
+  });
+};
 $("d-edit").onclick = () => { const h = findHost(state.selected?.id); if (h) hostForm(h); };
 $("d-delete").onclick = () => {
   const h = findHost(state.selected?.id);
@@ -531,6 +578,9 @@ $("tree").oncontextmenu = (e) => {
 };
 
 document.addEventListener("keydown", (e) => {
+  // Dans un terminal, Ctrl+K et Ctrl+L vont au shell : Ctrl+Maj+K / Ctrl+Maj+L.
+  const inTerm = e.target?.closest?.(".term") && !e.shiftKey;
+  if (inTerm && e.ctrlKey && !e.altKey) return;
   if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); $("search").focus(); $("search").select(); }
   else if (e.ctrlKey && e.key.toLowerCase() === "l") { e.preventDefault(); lockNow(); }
   else if (e.altKey && /^[1-9]$/.test(e.key)) { const t = state.tabs[Number(e.key) - 1]; if (t) activate(t.id); }
@@ -562,6 +612,24 @@ setInterval(() => {
   if ($("lock-screen").hidden && $("setup-screen").hidden) refreshPoste();
 }, 2000);
 $("poste-card").onclick = selectPoste;
+
+// Sortie des sessions SSH, poussée par le cœur Rust.
+window.__TAURI__.event.listen("ssh-data", (e) => {
+  state.sessionTabs.get(e.payload.id)?.term.write(new Uint8Array(e.payload.data));
+});
+window.__TAURI__.event.listen("ssh-closed", (e) => {
+  const tab = state.sessionTabs.get(e.payload.id);
+  if (!tab) return;
+  state.sessionTabs.delete(e.payload.id);
+  invoke("ssh_close", { id: e.payload.id });
+  tab.session = null;
+  tab.state = "closed";
+  tab.term.writeln(`\r\n\x1b[90m[${e.payload.reason} — Entrée pour se reconnecter]\x1b[0m`);
+  const again = tab.term.onKey(({ domEvent }) => {
+    if (domEvent.key === "Enter") { again.dispose(); connect(tab); }
+  });
+  renderTabs();
+});
 
 (async () => {
   const s = await refreshStatus();

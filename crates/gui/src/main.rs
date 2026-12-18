@@ -10,7 +10,7 @@ mod api;
 use api::{GuiState, HostForm, Settings, SetupForm};
 use rackline_core::config::Config;
 use rackline_core::model::Id;
-use tauri::State;
+use tauri::{Emitter, State};
 
 type R<T> = Result<T, String>;
 
@@ -26,6 +26,63 @@ async fn status(s: State<'_, GuiState>) -> R<api::Status> {
 #[tauri::command]
 async fn poste(s: State<'_, GuiState>) -> R<rackline_core::poste::Snapshot> {
     s.poste().await.map_err(e)
+}
+
+/// Sortie des sessions SSH : événements `ssh-data` et `ssh-closed`.
+struct TauriSink(tauri::AppHandle);
+
+#[derive(Clone, serde::Serialize)]
+struct SshData {
+    id: u32,
+    data: Vec<u8>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct SshClosed {
+    id: u32,
+    reason: String,
+}
+
+impl api::SessionSink for TauriSink {
+    fn data(&self, id: u32, data: Vec<u8>) {
+        let _ = self.0.emit("ssh-data", SshData { id, data });
+    }
+
+    fn closed(&self, id: u32, reason: String) {
+        let _ = self.0.emit("ssh-closed", SshClosed { id, reason });
+    }
+}
+
+#[tauri::command]
+async fn ssh_open(
+    app: tauri::AppHandle,
+    s: State<'_, GuiState>,
+    host_id: Id,
+    cols: u16,
+    rows: u16,
+) -> R<api::Opened> {
+    let sink = std::sync::Arc::new(TauriSink(app));
+    s.ssh_open(host_id, cols, rows, sink).await.map_err(e)
+}
+
+#[tauri::command]
+fn ssh_write(s: State<'_, GuiState>, id: u32, data: String) -> R<()> {
+    s.ssh_write(id, data.as_bytes()).map_err(e)
+}
+
+#[tauri::command]
+fn ssh_resize(s: State<'_, GuiState>, id: u32, cols: u16, rows: u16) -> R<()> {
+    s.ssh_resize(id, cols, rows).map_err(e)
+}
+
+#[tauri::command]
+fn ssh_close(s: State<'_, GuiState>, id: u32) {
+    s.ssh_close(id);
+}
+
+#[tauri::command]
+async fn forget_host_keys(s: State<'_, GuiState>, host_id: Id) -> R<()> {
+    s.forget_host_keys(host_id).await.map_err(e)
 }
 
 #[tauri::command]
@@ -154,6 +211,11 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             status,
             poste,
+            ssh_open,
+            ssh_write,
+            ssh_resize,
+            ssh_close,
+            forget_host_keys,
             setup,
             unlock,
             lock,

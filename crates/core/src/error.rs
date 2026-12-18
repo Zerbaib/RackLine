@@ -41,4 +41,15 @@ pub enum Error {
     /// Donnée invalide fournie par l'utilisateur.
     #[error("invalide : {0}")]
     Invalid(String),
+
+    /// Échec de connexion ou de session SSH.
+    #[error("SSH : {0}")]
+    Ssh(String),
+
+    /// L'hôte présente une clé différente de celle enregistrée : connexion
+    /// refusée (attaque possible ou hôte réinstallé).
+    #[error(
+        "empreinte SSH changée ({0}) : connexion refusée. Si l'hôte a été réinstallé, oubliez l'ancienne empreinte puis reconnectez-vous"
+    )]
+    HostKeyChanged(String),
 }

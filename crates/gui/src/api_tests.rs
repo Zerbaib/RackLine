@@ -256,3 +256,108 @@ async fn verrouillage_par_inactivite() {
     s.expire().await;
     s.tree().await.unwrap();
 }
+
+/// Collecte la sortie des sessions pour les tests.
+#[derive(Default)]
+struct Collect {
+    out: std::sync::Mutex<Vec<(u32, String)>>,
+}
+
+impl SessionSink for Collect {
+    fn data(&self, id: u32, data: Vec<u8>) {
+        self.out
+            .lock()
+            .unwrap()
+            .push((id, String::from_utf8_lossy(&data).into_owned()));
+    }
+
+    fn closed(&self, id: u32, reason: String) {
+        self.out.lock().unwrap().push((id, format!("[{reason}]")));
+    }
+}
+
+impl Collect {
+    async fn wait(&self, id: u32, needle: &str) {
+        for _ in 0..250 {
+            if self
+                .out
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(i, s)| *i == id && s.contains(needle))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("« {needle} » jamais reçu sur la session {id}");
+    }
+}
+
+#[tokio::test]
+async fn sessions_ssh() {
+    let Some(s) = state().await else { return };
+    let srv = testing::ssh_server().await;
+    let cred = s
+        .add_credential("test", testing::SSH_USER, testing::SSH_PASSWORD)
+        .await
+        .unwrap();
+    let mut f = host_form("srv", None);
+    f.address = "127.0.0.1".into();
+    f.port = srv.port;
+    f.credential_id = Some(cred);
+    let h = s.save_host(f).await.unwrap();
+    let sink = Arc::new(Collect::default());
+
+    let o = s.ssh_open(h.id, 80, 24, sink.clone()).await.unwrap();
+    assert!(
+        o.new_fingerprint
+            .unwrap()
+            .contains(&srv.host_key.fingerprint)
+    );
+    sink.wait(o.id, "bienvenue").await;
+    s.ssh_write(o.id, b"pwd").unwrap();
+    sink.wait(o.id, "pwd").await;
+    s.ssh_resize(o.id, 132, 43).unwrap();
+    sink.wait(o.id, "taille 132x43").await;
+    assert_eq!(s.status().await.sessions, 1);
+
+    // Verrouiller ne ferme pas la session ; en ouvrir une autre est refusé.
+    s.lock().await;
+    s.ssh_write(o.id, b"encore").unwrap();
+    sink.wait(o.id, "encore").await;
+    assert!(matches!(
+        s.ssh_open(h.id, 80, 24, sink.clone()).await,
+        Err(Error::Locked)
+    ));
+    s.unlock(MASTER).await.unwrap();
+
+    // Deuxième session : empreinte déjà connue ; exit la termine.
+    let o2 = s.ssh_open(h.id, 80, 24, sink.clone()).await.unwrap();
+    assert_eq!(o2.new_fingerprint, None);
+    s.ssh_write(o2.id, b"exit\r").unwrap();
+    sink.wait(o2.id, "[session terminée (code 0)]").await;
+    s.ssh_close(o2.id);
+    s.ssh_close(o.id);
+    sink.wait(o.id, "[session terminée]").await;
+    s.ssh_close(o.id);
+    assert!(matches!(s.ssh_write(o.id, b"x"), Err(Error::NotFound(_))));
+    assert!(s.ssh_resize(o.id, 1, 1).is_err());
+    assert_eq!(s.status().await.sessions, 0);
+
+    // Empreinte changée, puis oubliée.
+    s.with_ws(async |ws| ws.db.forget_host_keys(h.id).await)
+        .await
+        .unwrap();
+    s.with_ws(async |ws| ws.db.trust_host_key(h.id, "ssh-ed25519", "SHA256:x").await)
+        .await
+        .unwrap();
+    assert!(matches!(
+        s.ssh_open(h.id, 80, 24, sink.clone()).await,
+        Err(Error::HostKeyChanged(_))
+    ));
+    s.forget_host_keys(h.id).await.unwrap();
+    let o3 = s.ssh_open(h.id, 80, 24, sink.clone()).await.unwrap();
+    assert!(o3.new_fingerprint.is_some());
+    s.ssh_close(o3.id);
+}

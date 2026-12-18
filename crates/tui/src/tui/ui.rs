@@ -29,16 +29,29 @@ fn block(title: &str) -> Block<'_> {
         ))
 }
 
-pub fn draw(f: &mut Frame, app: &App) {
+/// Zones principales : barre du haut, arbre, panneau de droite, barre du bas.
+fn layout(area: Rect) -> [Rect; 4] {
     let [top, body, bottom] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(5),
         Constraint::Length(1),
     ])
-    .areas(f.area());
-    draw_top(f, app, top);
+    .areas(area);
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)]).areas(body);
+    [top, left, right, bottom]
+}
+
+/// Zone d'un terminal de session, cadre exclu, pour un écran `area`.
+pub fn term_area(area: Rect) -> Rect {
+    let [_, _, right, _] = layout(area);
+    let [_, content] = Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).areas(right);
+    Block::default().borders(Borders::ALL).inner(content)
+}
+
+pub fn draw(f: &mut Frame, app: &App) {
+    let [top, left, right, bottom] = layout(f.area());
+    draw_top(f, app, top);
     draw_tree(f, app, left);
     draw_right(f, app, right);
     draw_bottom(f, app, bottom);
@@ -189,6 +202,18 @@ fn draw_right(f: &mut Frame, app: &App, area: Rect) {
         tabs_area,
     );
 
+    if let Some(term) = app.active_term() {
+        let title = &app.tabs[app.active_tab].title;
+        let title = match &term.ended {
+            Some(end) => format!("{title} — {end} (w ferme)"),
+            None => format!("{title} — Alt+1 arbre · Alt+X fermer"),
+        };
+        let b = block(&title);
+        let inner = b.inner(content);
+        f.render_widget(b, content);
+        super::term::render(term.parser.screen(), inner, f.buffer_mut());
+        return;
+    }
     match app.selected_item() {
         Some(Item::Poste) => match &app.poste {
             Some(p) => draw_poste(f, app, p, content),
