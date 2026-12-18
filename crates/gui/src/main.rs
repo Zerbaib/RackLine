@@ -145,6 +145,16 @@ async fn sftp_close(s: State<'_, GuiState>, id: u32) -> R<()> {
 }
 
 #[tauri::command]
+async fn import_hosts(
+    s: State<'_, GuiState>,
+    source: String,
+    path: String,
+    category_id: Option<Id>,
+) -> R<rackline_core::import::Report> {
+    s.import_hosts(&source, &path, category_id).await.map_err(e)
+}
+
+#[tauri::command]
 async fn setup(s: State<'_, GuiState>, form: SetupForm) -> R<()> {
     s.setup(form).await.map_err(e)
 }
@@ -284,6 +294,7 @@ fn main() {
             sftp_rename,
             sftp_remove,
             sftp_close,
+            import_hosts,
             setup,
             unlock,
             lock,

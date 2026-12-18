@@ -613,6 +613,24 @@ impl GuiState {
         .await
     }
 
+    /// Importe des hôtes depuis `~/.ssh/config` ou un export mRemoteNG.
+    pub async fn import_hosts(
+        &self,
+        source: &str,
+        path: &str,
+        category_id: Option<Id>,
+    ) -> Result<rackline_core::import::Report> {
+        use rackline_core::import::{Source, expand_home, read};
+        let hosts = read(Source::parse(source)?, &expand_home(path.trim()))?;
+        if hosts.is_empty() {
+            return Err(Error::Invalid(
+                "aucun hôte SSH trouvé dans ce fichier".into(),
+            ));
+        }
+        self.with_ws(async |ws| ws.import_hosts(&hosts, category_id).await)
+            .await
+    }
+
     pub async fn delete_credential(&self, id: Id) -> Result<()> {
         self.with_ws(async |ws| ws.db.delete_credential(id).await)
             .await
