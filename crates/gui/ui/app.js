@@ -100,14 +100,23 @@ async function refreshStatus() {
   $("tunnel-text").textContent = t.text;
   $("tunnel-pill").title = t.title;
   $("tunnel-pill").querySelector(".dot").className = "dot" + t.dot;
-  $("db-text").textContent = `MariaDB ${s.database}`;
+  if (!state.link || state.link.link.state === "online") $("db-text").textContent = `MariaDB ${s.database}`;
   $("sb-tunnel").textContent = `tunnel : ${s.tunnel_up ? "actif" : s.tunnel_enabled ? "activé" : "direct"}`;
   $("sb-hosts").textContent = `${s.hosts} hôte${s.hosts > 1 ? "s" : ""}`;
   return s;
 }
 
 async function reload() {
-  state.tree = await call("tree");
+  try {
+    state.tree = await call("tree");
+  } catch (e) {
+    if (state.link?.link?.state !== "expired") throw e;
+    state.tree = { roots: [], uncategorized: [] };
+    renderTree();
+    $("tree").innerHTML = `<div class="tree-empty">Liste des hôtes indisponible :<br>base hors ligne et cache expiré.</div>`;
+    await refreshStatus();
+    return;
+  }
   renderTree();
   renderBulk();
   $("sb-sync").textContent = `synchro : ${new Date().toLocaleTimeString("fr-FR")}`;
@@ -1076,6 +1085,81 @@ document.addEventListener("keydown", (e) => {
   }
 });
 window.addEventListener("resize", () => state.tabs.forEach((t) => !t.el.hidden && t.fit?.fit()));
+
+// ---------- mode hors ligne ----------
+
+const hhmm = (t) => new Date(t * 1000).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+function dur(s) {
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  return `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}`;
+}
+const LINK_ICON = { down: "⚠", expired: "✖", back: "✓" };
+const LINK_TITLE = { down: "Base MariaDB injoignable", expired: "Cache expiré", back: "Base MariaDB de retour" };
+const LINK_CLASS = { down: "warn", expired: "bad", back: "ok" };
+
+function toast(a) {
+  const d = document.createElement("div");
+  d.className = `toast ${LINK_CLASS[a.kind]}`;
+  d.innerHTML = `<b>${LINK_ICON[a.kind]} ${LINK_TITLE[a.kind]}</b><div>${hhmm(a.at)} · ${esc(a.message)}</div>`;
+  $("toasts").appendChild(d);
+  setTimeout(() => d.remove(), 10000);
+}
+
+function showJournal() {
+  const j = [...(state.link?.journal || [])].reverse();
+  modal("Journal de la base", j.length
+    ? j.map((e) => `<div class="ev ${LINK_CLASS[e.kind]}"><span>${hhmm(e.at)}</span>${LINK_ICON[e.kind]} ${esc(e.message)}</div>`).join("")
+      + `<p class="muted">Les sessions déjà ouvertes restent utilisables.</p>`
+    : `<p class="muted">Aucune panne de la base depuis le déverrouillage.</p>`);
+}
+
+// Suivi de la base : pastille, bandeau, alertes. Le serveur reteste la
+// base toutes les 30 s (cache valide) puis toutes les 5 min.
+async function refreshLink(force = false) {
+  if (refreshLink.busy) return;
+  refreshLink.busy = true;
+  let v;
+  try {
+    v = await invoke(force ? "link_retry" : "link");
+  } catch {
+    return;
+  } finally {
+    refreshLink.busy = false;
+  }
+  state.link = v;
+  const st = v.link.state;
+  const offline = st !== "online";
+  document.body.classList.toggle("offline", offline);
+  const pill = $("db-pill");
+  pill.className = "pill" + (st === "cached" ? " warn" : st === "expired" ? " bad" : "");
+  pill.querySelector(".dot").className = "dot " + (st === "cached" ? "warn" : st === "expired" ? "bad" : "ok");
+  $("db-text").textContent = st === "cached"
+    ? `MariaDB injoignable · cache encore ${dur(v.link.until - v.now)}`
+    : st === "expired" ? "MariaDB hors ligne · cache expiré" : `MariaDB ${state.status?.database ?? ""}`;
+  const b = $("banner");
+  b.hidden = !offline;
+  if (offline) {
+    const next = v.next_probe ? `dans ${dur(v.next_probe - v.now)}` : "en cours";
+    b.className = "banner " + (st === "cached" ? "warn" : "bad");
+    b.innerHTML = (st === "cached"
+      ? `⚠ <b>Base MariaDB injoignable depuis ${hhmm(v.link.since)}.</b> Rackline travaille sur son cache (copie chiffrée de ${hhmm(v.cache_taken)}) : connexions, SFTP et métriques marchent, les modifications sont bloquées.<span class="spacer"></span>Nouvel essai ${next}`
+      : `✖ <b>Base MariaDB hors ligne depuis ${hhmm(v.link.since)} (${dur(v.now - v.link.since)}), cache expiré à ${hhmm(v.cache_taken + 1800)}.</b> Les sessions déjà ouvertes restent actives.<span class="spacer"></span>Prochain essai ${next} (toutes les 5 min)`)
+      + ` <button class="ghost sm" id="btn-journal">Journal</button> <button class="ghost sm" id="btn-retry">↻ Réessayer</button>`;
+    $("btn-retry").onclick = () => { message("Nouvel essai de connexion à la base…"); refreshLink(true); };
+    $("btn-journal").onclick = showJournal;
+  }
+  for (const a of v.alerts) {
+    toast(a);
+    message(a.message, a.kind !== "back");
+    if (a.kind !== "down" || st === "expired") await reload().catch(() => {});
+  }
+}
+
+setInterval(() => {
+  if ($("lock-screen").hidden && $("setup-screen").hidden) refreshLink();
+}, 2000);
 
 // Verrouillage automatique : le serveur verrouille après le délai, on vérifie
 // régulièrement pour afficher l'écran de verrouillage.

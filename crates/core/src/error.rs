@@ -22,6 +22,11 @@ pub enum Error {
     #[error("base de données : {0}")]
     Db(String),
 
+    /// Base MariaDB injoignable (réseau, délai dépassé, serveur arrêté).
+    /// Rackline bascule alors sur son cache.
+    #[error("base hors ligne : {0}")]
+    Offline(String),
+
     /// Élément introuvable (hôte, catégorie, identifiant...).
     #[error("introuvable : {0}")]
     NotFound(String),

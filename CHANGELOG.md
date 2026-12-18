@@ -8,6 +8,16 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.4.0 (en cours)
+
+```diff
++) cœur - mode hors ligne : cache local chiffré de la base, utilisable 30 min après le dernier contact (lecture seule), lancement possible hors ligne;
++) cœur - liaison avec la base retestée toutes les 30 s puis toutes les 5 min une fois le cache expiré ; journal des chutes, fins de cache et retours;
++) tui - mode hors ligne : bandeau et pastille de la base, alertes (chute, fin du cache, retour), journal (J), nouvel essai (R), modifications bloquées;
++) gui - mode hors ligne : pastille et bandeau de la base, alertes, journal, bouton Réessayer, boutons de modification désactivés;
++) doc - README : section « Mode hors ligne »;
+```
+
 ## v1.3.6 (18/12/2026)
 
 ```diff

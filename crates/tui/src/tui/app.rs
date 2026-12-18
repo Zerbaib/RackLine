@@ -151,6 +151,8 @@ pub enum Mode {
     Vault {
         selected: usize,
     },
+    /// Journal de la liaison avec la base.
+    Journal,
 }
 
 /// Ligne de la vue « Coffre ».
@@ -254,7 +256,14 @@ pub struct App {
     pub pending_batch: Option<PendingBatch>,
     /// Dernière commande groupée (proposée au prochain lancement).
     pub last_command: String,
+    /// Essai de la base en cours, en fond.
+    probe: Option<tokio::task::JoinHandle<rackline_core::Result<rackline_core::cache::Snapshot>>>,
+    /// Dernière alerte de la liaison, affichée quelques secondes.
+    pub toast: Option<(rackline_core::cache::LinkEvent, Instant)>,
 }
+
+/// Durée d'affichage d'une alerte.
+pub const TOAST: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl App {
     pub async fn new(ws: Workspace) -> anyhow::Result<Self> {
@@ -282,6 +291,8 @@ impl App {
             marked: HashSet::new(),
             pending_batch: None,
             last_command: String::new(),
+            probe: None,
+            toast: None,
             active_tab: 0,
             status: "Prêt. ? pour l'aide.".into(),
             last_activity: Instant::now(),
@@ -497,17 +508,73 @@ impl App {
     }
 
     /// Recharge l'arbre depuis la base.
+    /// Suivi de la base : lance l'essai dû en fond, récupère son
+    /// résultat, traite les alertes.
+    pub async fn link_tick(&mut self) {
+        if self.probe.as_ref().is_some_and(|h| h.is_finished())
+            && let Some(h) = self.probe.take()
+        {
+            let r = h
+                .await
+                .unwrap_or_else(|e| Err(rackline_core::Error::Offline(e.to_string())));
+            self.ws.probe_done(r);
+        }
+        if self.probe.is_none()
+            && let Some(job) = self.ws.probe_if_due()
+        {
+            self.probe = Some(tokio::spawn(job));
+        }
+        self.handle_alerts().await;
+    }
+
+    /// Reteste la base tout de suite (touche R).
+    pub fn retry_link(&mut self) {
+        if self.probe.is_none() {
+            self.probe = Some(tokio::spawn(self.ws.probe_job()));
+        }
+        self.status = "Nouvel essai de connexion à la base…".into();
+    }
+
+    /// Alertes de la liaison : message, alerte affichée, arbre rechargé
+    /// au retour ou vidé quand le cache expire.
+    pub async fn handle_alerts(&mut self) {
+        use rackline_core::cache::{EventKind, LinkState};
+        for e in self.ws.take_alerts() {
+            match e.kind {
+                EventKind::Back => {
+                    let _ = self.reload().await;
+                }
+                _ if matches!(self.ws.link_state(), LinkState::Expired { .. }) => {
+                    self.tree = Tree::default();
+                    self.rebuild();
+                }
+                _ => {}
+            }
+            self.status = e.message.clone();
+            self.toast = Some((e, Instant::now()));
+        }
+    }
+
+    /// Vrai (avec un message) si la base est hors ligne : les
+    /// modifications sont alors refusées.
+    pub fn offline_block(&mut self) -> bool {
+        if self.ws.writable().is_ok() {
+            return false;
+        }
+        self.status = "Modification impossible : base hors ligne (R réessayer).".into();
+        true
+    }
+
     pub async fn reload(&mut self) -> anyhow::Result<()> {
         self.tree = self.ws.tree().await?;
         self.creds = self
             .ws
-            .db
             .credentials()
             .await?
             .into_iter()
             .map(|c| (c.id, (c.name, c.username)))
             .collect();
-        let keys = self.ws.db.ssh_keys().await?;
+        let keys = self.ws.ssh_keys().await?;
         let mut entries: Vec<VaultEntry> = self
             .creds
             .iter()
@@ -881,7 +948,7 @@ impl App {
 
     pub async fn credential_names(&self) -> Vec<String> {
         let mut v = vec!["-".to_owned()];
-        if let Ok(c) = self.ws.db.credentials().await {
+        if let Ok(c) = self.ws.credentials().await {
             v.extend(c.into_iter().map(|c| c.name));
         }
         v
@@ -889,7 +956,7 @@ impl App {
 
     pub async fn key_names(&self) -> Vec<String> {
         let mut v = vec!["-".to_owned()];
-        if let Ok(k) = self.ws.db.ssh_keys().await {
+        if let Ok(k) = self.ws.ssh_keys().await {
             v.extend(k.into_iter().map(|k| k.name));
         }
         v
@@ -982,9 +1049,9 @@ impl App {
                 } else {
                     self.tree.find_path(&v(4)).map(|n| n.category.id)
                 };
-                let creds = self.ws.db.credentials().await.map_err(|e| e.to_string())?;
+                let creds = self.ws.credentials().await.map_err(|e| e.to_string())?;
                 let credential_id = creds.iter().find(|c| c.name == v(5)).map(|c| c.id);
-                let keys = self.ws.db.ssh_keys().await.map_err(|e| e.to_string())?;
+                let keys = self.ws.ssh_keys().await.map_err(|e| e.to_string())?;
                 let ssh_key_id = keys.iter().find(|k| k.name == v(6)).map(|k| k.id);
                 let new = NewHost {
                     category_id,

@@ -6,6 +6,7 @@
 
 pub mod backup;
 pub mod batch;
+pub mod cache;
 pub mod config;
 pub mod db;
 pub mod error;
