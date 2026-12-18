@@ -237,6 +237,12 @@ impl Workspace {
         l.check_expiry(now);
     }
 
+    /// Remplace le suivi de la liaison (tests des interfaces).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_link(&self, link: Link) {
+        *self.link.lock().unwrap() = link;
+    }
+
     /// Refuse une modification quand la base est hors ligne.
     pub fn writable(&self) -> Result<()> {
         if self.link_state().is_online() {

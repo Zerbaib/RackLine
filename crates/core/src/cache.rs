@@ -198,6 +198,16 @@ impl LinkState {
     }
 }
 
+/// Heure locale « HH:MM » d'un instant Unix.
+pub fn clock(ts: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(ts, 0)
+        .single()
+        .map(|d| d.format("%H:%M").to_string())
+        .unwrap_or_else(|| "--:--".into())
+}
+
 /// Durée lisible : « 45 s », « 4 min », « 1 h 05 ».
 pub fn duration(secs: i64) -> String {
     let s = secs.max(0);

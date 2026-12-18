@@ -22,6 +22,8 @@ fn durees_lisibles() {
     assert_eq!(duration(45), "45 s");
     assert_eq!(duration(4 * 60 + 10), "4 min");
     assert_eq!(duration(3600 + 5 * 60), "1 h 05");
+    assert_eq!(clock(now()).len(), 5);
+    assert_eq!(clock(i64::MAX), "--:--");
 }
 
 #[test]
