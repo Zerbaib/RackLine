@@ -128,4 +128,20 @@ Chaque ligne suit le format `X) partie - description;` :
 +) status - colonnes état, système, CPU, RAM, disque, charge, uptime et débits réseau, détail de la machine choisie;
 +) status - tri par CPU, RAM, disque ou nom, regroupement par catégorie, filtre, ouverture dans la TUI (Entrée);
 +) metriques - charge, swap, nombre de cœurs et débits réseau des interfaces physiques (Linux), nombre de cœurs (RouterOS);
++) batch - commandes groupées : une commande sur plusieurs machines par SSH, en parallèle (1 à 16), délai maximal par machine;
++) batch - confirmation pour toute commande qui n'est pas une simple lecture (sudo, redirection, apt…);
++) batch - bilan réussies / échecs / injoignables, durée, code de sortie et sortie de chaque machine;
++) batch - relance des seuls échecs, enregistrement des sorties dans un fichier .log;
++) tui - cases à cocher dans l'arbre (Espace, * pour une catégorie), touche x, onglet de résultats;
++) gui - cases à cocher dans l'arbre, cadre « machines cochées », formulaire et onglet de résultats;
++) ci - workflow Release : à chaque tag vX.Y.Z, binaires Linux et Windows publiés avec leurs empreintes SHA256;
++) ci - vérification que le tag correspond aux versions de Cargo.toml et tauri.conf.json, note de version tirée du CHANGELOG;
+~) gui - paquets activés : deb, rpm, AppImage et installeur Windows (NSIS);
++) sauvegarde - fichier .rlbak chiffré avec son propre mot de passe (Argon2id + XChaCha20-Poly1305), indépendant de la base;
++) sauvegarde - contenu au choix : hôtes et catégories, identifiants, clés SSH, empreintes, profils WireGuard;
++) sauvegarde - aperçu avant restauration (date, origine, contenu, changements), mode fusionner ou remplacer tout;
++) sauvegarde - secrets rechiffrés avec la clé du coffre de destination, liens rattachés par nom;
++) tui - touche B : export et restauration de sauvegarde;
++) gui - bouton « ⇪ Sauvegarde » : export et restauration côte à côte;
+~) tui - les formulaires s'élargissent selon leur contenu;
 ```

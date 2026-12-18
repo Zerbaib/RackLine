@@ -31,3 +31,5 @@ sqlx = { version = "0.8.6", default-features = false, features = ["mysql", "runt
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
 russh-sftp = "4"
 roxmltree = "0.21.3"
+serde_json.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

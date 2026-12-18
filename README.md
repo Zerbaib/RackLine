@@ -26,6 +26,9 @@
 | Import depuis `~/.ssh/config` et mRemoteNG | ✅ |
 | Vue divisée : deux sessions côte à côte (TUI et GUI) | ✅ |
 | `rl status` : état et usage de toutes les machines en direct, comme `top` | ✅ |
+| Commandes groupées : une commande sur plusieurs machines en parallèle (TUI et GUI) | ✅ |
+| Sauvegarde chiffrée `.rlbak` : export et restauration (fusion ou remplacement) | ✅ |
+| Releases automatiques : binaires et paquets Linux et Windows à chaque tag | ✅ |
 
 Hôtes pris en charge : Linux (Debian, Ubuntu, AlmaLinux…), Proxmox, MikroTik RouterOS, Cisco IOS, SwOS.
 
@@ -60,6 +63,28 @@ powershell -ExecutionPolicy Bypass -File scripts\install-deps.ps1
 ```
 
 Sous Windows, le script installe Visual Studio Build Tools (outils C++ et SDK Windows), le runtime WebView2 et rustup (chaîne `stable-msvc`). Ouvrez une nouvelle console ensuite pour que `cargo` soit dans le PATH.
+
+### Paquets prêts à l'emploi
+
+Chaque version publiée sur la page [Releases](https://github.com/Zerbaib/RackLine/releases) contient :
+
+| Fichier | Contenu |
+|---|---|
+| `rackline-<version>-linux-x86_64.tar.gz` | `rackline`, `rl` et `rackline-gui`, avec le README et le CHANGELOG |
+| `Rackline_<version>_amd64.deb`, `Rackline-<version>-1.x86_64.rpm`, `Rackline_<version>_amd64.AppImage` | la GUI en paquet Debian/Ubuntu, Fedora/Alma, ou autonome |
+| `rackline-<version>-windows-x86_64.zip` | `rackline.exe`, `rl.exe` et `rackline-gui.exe` |
+| `Rackline_<version>_x64-setup.exe` | l'installeur Windows de la GUI |
+| `SHA256SUMS` | les empreintes de tous les fichiers |
+
+Pour publier une version (sur `main`, après fusion de `dev`) :
+
+```sh
+# 1. même numéro dans Cargo.toml ([workspace.package]) et crates/gui/tauri.conf.json
+# 2. une section "## v0.2" dans le CHANGELOG (elle devient la note de version)
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+Le workflow `Release` vérifie que le tag correspond aux numéros de version, compile sous Linux et Windows, puis crée la release avec tous les fichiers. Il tourne aussi à la main (onglet Actions) ou sur une PR qui le modifie : il produit alors les fichiers en artefacts sans rien publier.
 
 ### Compiler et installer
 
@@ -104,6 +129,7 @@ Arbre des hôtes à gauche, onglets et fiche de l'hôte à droite, barre d'état
 | `v` | Coffre : identifiants et clés SSH |
 | `S` | Réglages : tunnel WireGuard, délai de verrouillage |
 | `I` | Importer des hôtes (`~/.ssh/config`, mRemoteNG) |
+| `B` | Sauvegarde chiffrée : exporter, restaurer |
 | `F5` | Recharger depuis la base |
 | `m` | Relever les métriques de l'hôte |
 | `L` | Verrouiller le coffre |
@@ -212,6 +238,57 @@ Rien n'est installé sur les hôtes et la même commande sert pour toutes les di
 | `q` | quitter |
 
 C'est la seule sous-commande : `rackline` seul lance toujours la TUI.
+
+## Commandes groupées
+
+Une même commande lancée sur plusieurs machines à la fois, par SSH, avec l'utilisateur et l'identifiant de chaque fiche. Les sorties arrivent en direct dans un onglet de résultats.
+
+| TUI | GUI |
+|---|---|
+| ![Commande groupée, TUI](docs/captures/commandes-tui-resultats.png) | ![Commande groupée, GUI](docs/captures/commandes-gui-resultats.png) |
+
+- **Cibles** : les hôtes cochés ; sinon l'hôte choisi ; sinon tous les hôtes de la catégorie choisie (sous-catégories comprises).
+- **Réglages** : nombre d'exécutions en parallèle (1, 2, 4, 8 ou 16, 4 par défaut) et délai maximal par machine (30 s à 30 min, 10 min par défaut).
+- **Confirmation** : demandée pour toute commande qui n'est pas une simple lecture (`uptime`, `df`, `free`, `systemctl status`… passent directement ; `sudo`, une redirection `>` ou `apt upgrade` demandent confirmation).
+- **Résultats** : état (en attente, en cours, terminé, échec avec son code, injoignable), durée et dernière ligne par machine, sortie complète de la machine choisie (512 Kio gardés au plus par machine).
+- **Ensuite** : relancer seulement les échecs, ou enregistrer toutes les sorties dans un fichier `rackline-commande-<date>.log`.
+- Fermer l'onglet arrête les exécutions en cours. Une empreinte encore inconnue est enregistrée à la première connexion, comme pour une session ; une empreinte qui a changé fait échouer la machine.
+
+| Touche (TUI) | Action |
+|---|---|
+| `Espace` | cocher ou décocher l'hôte |
+| `*` | cocher ou décocher toute la catégorie |
+| `x` | lancer une commande sur les cibles |
+| `↑` `↓` | choisir une machine dans les résultats |
+| `↵` | sortie complète en plein onglet |
+| `r` | relancer les échecs dans un nouvel onglet |
+| `s` | enregistrer les sorties dans le dossier local |
+| `Échap` / `w` | fermer l'onglet de résultats |
+
+Dans la GUI, chaque hôte et chaque catégorie a une case à cocher ; le cadre « N machines cochées » propose « ⚡ Lancer une commande… » et « Tout décocher ».
+
+## Sauvegarde chiffrée
+
+Toute la configuration du parc tient dans un fichier `.rlbak`, chiffré avec un mot de passe propre à la sauvegarde. Il ne dépend ni de la base ni du mot de passe maître : il se restaure sur une autre installation, avec une autre base. Touche `B` dans la TUI, bouton « ⇪ Sauvegarde » dans la GUI.
+
+| TUI | GUI |
+|---|---|
+| ![Export, TUI](docs/captures/sauvegarde-tui-export.png) | ![Sauvegarde, GUI](docs/captures/sauvegarde-gui.png) |
+
+**Exporter**
+
+- Contenu au choix : hôtes et catégories, identifiants, clés SSH, empreintes connues, profils WireGuard.
+- Mot de passe de 8 caractères au moins, saisi deux fois. Clé dérivée avec Argon2id (64 Mio, 3 passes), contenu chiffré avec XChaCha20-Poly1305 ; l'en-tête (sel, paramètres) est authentifié avec le reste.
+- Fichier proposé : `rackline-sauvegarde-AAAA-MM-JJ.rlbak` dans le dossier de téléchargement. Un fichier existant n'est jamais écrasé ; sous Linux, le fichier n'est lisible que par son propriétaire.
+
+**Restaurer**
+
+![Restauration, TUI](docs/captures/sauvegarde-tui-restauration.png)
+
+- Le fichier et son mot de passe affichent d'abord la date, la machine d'origine, le contenu et un aperçu de ce qui va changer. Rien n'est écrit avant la confirmation (second `↵` dans la TUI, bouton « Restaurer » dans la GUI).
+- **Fusionner** : ajoute ce qui manque et garde l'existant tel quel. Un hôte, un identifiant, une clé ou un profil déjà présent sous le même nom est laissé de côté ; une catégorie de même nom sous le même parent est réutilisée.
+- **Remplacer tout** : pour chaque sorte d'éléments présente dans la sauvegarde, l'existant est d'abord effacé, puis la sauvegarde est restaurée.
+- Les secrets sont rechiffrés avec la clé du coffre de la base de destination. Les liens d'un hôte (identifiant, clé SSH, profil WireGuard) passent par les noms : un hôte restauré se rattache aussi à un identifiant déjà présent.
 
 ## Ce poste
 
@@ -360,4 +437,5 @@ La TUI est testée sur un terminal virtuel (`ratatui::backend::TestBackend`) ave
 - Le coffre se verrouille après X minutes d'inactivité ou avec `L` ; la clé est alors effacée de la mémoire. Il faut le déverrouiller pour tout : liste des hôtes comme nouvelles connexions. Les sessions SSH déjà ouvertes restent actives.
 - Le fichier local ne garde le mot de passe MariaDB et la clé WireGuard que chiffrés, avec son propre sel.
 - Empreintes SSH vérifiées à chaque connexion (premier contact enregistré, changement de clé bloqué).
+- Sauvegardes `.rlbak` entièrement chiffrées avec leur propre mot de passe (Argon2id + XChaCha20-Poly1305) : les secrets n'y sont jamais en clair.
 - Aucun secret en clair dans le code, les logs ou la base.
