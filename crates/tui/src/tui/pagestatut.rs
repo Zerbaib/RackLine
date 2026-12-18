@@ -391,7 +391,7 @@ pub fn draw(f: &mut Frame, app: &App, selected: usize) {
             StatusEntry::Probe(p) => ListItem::new(Line::from(vec![
                 Span::styled("● ", Style::default().fg(ACCENT)),
                 Span::raw(format!("{:<22}", p.name)),
-                Span::styled(format!("{:<8}", p.label()), muted),
+                Span::styled(format!("{:<10} ", p.label()), muted),
                 Span::styled(p.target.clone(), muted),
             ])),
         })

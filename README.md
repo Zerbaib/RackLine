@@ -26,6 +26,7 @@
 | Import depuis `~/.ssh/config` et mRemoteNG | ✅ |
 | Vue divisée : deux sessions côte à côte (TUI et GUI) | ✅ |
 | `rl status` : état et usage de toutes les machines en direct, comme `top` | ✅ |
+| Page de statut publique (`rl status --serve`) : disponibilité, historique 90 jours, incidents, API JSON | ✅ |
 | Commandes groupées : une commande sur plusieurs machines en parallèle (TUI et GUI) | ✅ |
 | Sauvegarde chiffrée `.rlbak` : export et restauration (fusion ou remplacement) | ✅ |
 | Releases automatiques : binaires et paquets Linux et Windows à chaque tag | ✅ |
@@ -40,8 +41,8 @@ Workspace Cargo en Rust :
 
 | Crate | Rôle |
 |---|---|
-| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, cache hors ligne, arborescence, espace de travail, métriques de ce poste, client SSH, SFTP, métriques des hôtes, tunnel WireGuard |
-| `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal |
+| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, cache hors ligne, arborescence, espace de travail, métriques de ce poste, client SSH, SFTP, métriques des hôtes, tunnel WireGuard, page de statut (sondes, historique, incidents) |
+| `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal, `rl status` et son serveur web (`--serve`) |
 | `crates/gui` (`rackline-gui`) | Binaire `rackline-gui` : l'interface graphique (Tauri 2, xterm.js) |
 
 ## Installation
@@ -276,7 +277,132 @@ Rien n'est installé sur les hôtes et la même commande sert pour toutes les di
 | `↵` | ouvrir la machine dans la TUI complète |
 | `q` | quitter |
 
-C'est la seule sous-commande : `rackline` seul lance toujours la TUI.
+C'est la seule sous-commande : `rackline` seul lance toujours la TUI. Avec `--serve`, elle sert la page de statut publique (ci-dessous).
+
+## Page de statut publique : `rl status --serve`
+
+`rl status --serve` sert une page de statut web, à la manière d'Uptime Kuma, à placer derrière un reverse proxy (par exemple `status.zerbaib.fr`). Elle montre les hôtes et services que vous choisissez de publier : un bandeau d'état, une pastille, la disponibilité sur la période, la latence, une barre par jour (détail au survol) et les derniers incidents.
+
+![Page de statut](docs/captures/statut-web.png)
+
+### Ce qui est vérifié
+
+- **Hôtes publiés** : connexion au port SSH de la fiche et lecture de la bannière `SSH-…` (pas d'identifiant nécessaire, les switchs sans identifiant sont donc couverts ; passe par le tunnel WireGuard s'il est activé).
+- **Sondes web** : `https` / `http` (code attendu, sinon tout 2xx ou 3xx, et mot-clé facultatif dans la réponse), `tcp` (`hôte:port`) et `ping`.
+- Toutes les vérifications tournent en parallèle à chaque tour (60 s par défaut). Un service qui échoue **deux fois de suite** passe hors ligne et ouvre un incident, refermé à son retour.
+- Chaque vérification est comptée par jour (UTC) dans la base, gardée 90 jours par défaut.
+
+Rien d'interne n'est publié : ni adresse, ni nom d'hôte, ni message d'erreur brut. Chaque hôte est privé tant qu'il n'est pas publié, sous un **nom public** et dans un **groupe public**. Les raisons d'échec sont génériques (« délai dépassé », « connexion refusée », « HTTP 502 », « mot-clé absent »…).
+
+### Réglages (TUI et GUI)
+
+Tout vit dans la base : le service relit les réglages à chaque tour, sans redémarrer.
+
+| TUI : touche `P` | GUI : ⚙ Réglages › Page de statut |
+|---|---|
+| ![Page de statut dans la TUI](docs/captures/tui-statut.png) | ![Page de statut dans la GUI](docs/captures/gui-statut.png) |
+
+- **Réglages de la page** : titre, sous-titre, intervalle (10 s à 1 h), historique (1 à 365 jours), nombre d'incidents affichés, latence affichée ou masquée.
+- **Hôtes** : `p` (ou Espace) publie ou retire un hôte, `↵` choisit son nom et son groupe publics. Le formulaire d'un hôte (`a`, `e`, ou la GUI) a aussi les champs « Page publique », « Nom public » et « Groupe public ».
+- **Sondes web** : `a` ajoute, `↵` modifie, `d` supprime (avec son historique).
+
+### Lancer le service
+
+Au premier plan (le mot de passe maître est demandé) :
+
+```bash
+rl status --serve --ecoute 127.0.0.1:8484
+```
+
+Comme service systemd, sous votre compte :
+
+```bash
+sudo rl status --installer-service
+```
+
+La commande vérifie le mot de passe maître avec le coffre local, le confie à systemd sous forme d'identifiant chiffré (`/etc/credstore.encrypted/rackline-maitre`, lu par `LoadCredentialEncrypted=`, jamais écrit en clair), crée `/etc/systemd/system/rackline-status.service` puis le démarre. Sans `systemd-creds` (systemd < 250), l'identifiant va dans `/etc/credstore/rackline-maitre`, lisible par root seul. Journal : `journalctl -u rackline-status`.
+
+Le mot de passe peut aussi venir d'un fichier : `--mot-de-passe-fichier /chemin` ou la variable `RACKLINE_PASSWORD_FILE`.
+
+### Reverse proxy
+
+Le service n'écoute que sur l'adresse donnée (`127.0.0.1:8484` par défaut). La page est en lecture seule et sans compte : aucun en-tête du proxy n'est nécessaire.
+
+Caddy :
+
+```
+status.zerbaib.fr {
+    reverse_proxy 127.0.0.1:8484
+}
+```
+
+nginx :
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name status.zerbaib.fr;
+    # ssl_certificate … ;
+    location / {
+        proxy_pass http://127.0.0.1:8484;
+    }
+}
+```
+
+### API JSON
+
+Pour un bot (Discord…) qui gère les alertes : toutes les réponses sont en JSON, sans cache, avec `Access-Control-Allow-Origin: *`. Avant le premier relevé, l'API répond `503` avec `{"erreur": "premier relevé en cours"}`.
+
+| Route | Contenu |
+|---|---|
+| `GET /api/statut.json` | le rapport complet (ci-dessous) |
+| `GET /api/services/{id}` | un service (`h12` pour un hôte, `s3` pour une sonde), `404` s'il est inconnu |
+| `GET /api/incidents.json` | les incidents de la période, du plus récent au plus ancien (100 au plus) |
+| `GET /sante` | `ok` tant que le service tourne |
+
+```json
+{
+  "version": "1.7.19",
+  "titre": "Statut zerbaib.fr",
+  "sous_titre": "Infrastructure et services",
+  "genere_a": 1797634800,
+  "intervalle_s": 60,
+  "historique_jours": 90,
+  "latence_publiee": true,
+  "incidents_affiches": 10,
+  "global": { "etat": "degrade", "en_ligne": 7, "hors_ligne": 1, "en_attente": 0, "total": 8 },
+  "groupes": [
+    {
+      "nom": "Infrastructure",
+      "services": [
+        {
+          "id": "h12",
+          "nom": "Proxmox 2",
+          "groupe": "Infrastructure",
+          "type": "proxmox",
+          "etat": "hors_ligne",
+          "depuis": 1797633660,
+          "verifie_a": 1797634800,
+          "latence_ms": null,
+          "raison": "délai dépassé",
+          "disponibilite": { "jour": 97.9, "7j": 99.7, "30j": 99.92, "periode": 99.71 },
+          "jours": [
+            { "date": "2026-12-18", "verifications": 1440, "reussies": 1410, "disponibilite": 97.92, "latence_moy_ms": 1, "incidents": 1 }
+          ]
+        }
+      ]
+    }
+  ],
+  "incidents": [
+    { "id": 4, "service": "h12", "nom": "Proxmox 2", "debut": 1797633660, "fin": null, "duree_s": 1140, "en_cours": true, "raison": "délai dépassé" }
+  ]
+}
+```
+
+- `global.etat` : `operationnel` (rien hors ligne), `degrade` (une partie hors ligne), `panne` (tout hors ligne) ou `inconnu` (aucun service, ou premier relevé).
+- `etat` d'un service : `en_ligne`, `hors_ligne` ou `en_attente` (pas encore vérifié, ou un seul échec).
+- Les instants sont en secondes Unix ; `jours` a un élément par jour de la période, du plus ancien à aujourd'hui (`disponibilite` vaut `null` sans vérification ce jour-là).
+- Pour des alertes, il suffit de suivre `etat` de chaque service ou les incidents `en_cours`.
 
 ## Commandes groupées
 
@@ -458,6 +584,11 @@ GRANT ALL PRIVILEGES ON rackline.* TO 'rackline'@'%';
 | `ssh_keys` | Clé publique + clé privée **chiffrée** |
 | `wg_profiles` | Profils WireGuard, clé privée **chiffrée** |
 | `known_hosts` | Empreintes des clés d'hôtes SSH |
+| `status_settings` | Page de statut : titre, intervalle, historique, incidents affichés, latence |
+| `status_hosts` | Hôtes publiés : nom et groupe publics |
+| `status_probes` | Sondes web (https, http, tcp, ping) |
+| `status_days` | Vérifications et réussites par service et par jour |
+| `status_incidents` | Incidents : service, début, fin, raison |
 
 ## Compiler et tester
 
