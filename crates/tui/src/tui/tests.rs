@@ -1158,3 +1158,84 @@ async fn sftp_hote_injoignable() {
     assert_eq!(app.tabs.len(), 1);
     assert!(app.status.starts_with("srv-test :"), "{}", app.status);
 }
+
+#[tokio::test]
+async fn importer_des_hotes() {
+    let Some(mut app) = app().await else { return };
+    let dir = testing::temp_dir("tui-import");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config"),
+        "Host pve9\n HostName 10.0.10.9\n User root\nHost rb9\n HostName 192.168.88.9\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("vide"), "Host *\n User x\n").unwrap();
+    std::fs::write(
+        dir.join("cons.xml"),
+        r#"<Connections><Node Name="Labo" Type="Container"><Node Name="sw9" Type="Connection" Hostname="10.1.1.9" Protocol="SSH2"/></Node></Connections>"#,
+    )
+    .unwrap();
+
+    press(&mut app, &[k(KeyCode::Char('I'))]).await;
+    let screen = draw(&app);
+    assert!(
+        screen.contains("Importer des hôtes") && screen.contains("~/.ssh/config"),
+        "{screen}"
+    );
+    // Changer de source change le chemin proposé.
+    press(&mut app, &[k(KeyCode::Right)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.fields[1].value == "~/confCons.xml"));
+    press(&mut app, &[k(KeyCode::Left)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.fields[1].value == "~/.ssh/config"));
+
+    // Fichier absent, puis fichier sans hôte.
+    press(&mut app, &[k(KeyCode::Tab), ctrl('u')]).await;
+    typ(&mut app, &dir.join("absent").display().to_string()).await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("absent")));
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, &dir.join("vide").display().to_string()).await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(
+        matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("aucun hôte"))
+    );
+
+    // Import réel.
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, &dir.join("config").display().to_string()).await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(app.mode, Mode::Normal), "{:?}", app.mode);
+    status_has(&app, "2 hôte(s) importé(s)");
+    status_has(&app, "identifiant à associer : pve9");
+    assert!(draw(&app).contains("rb9"));
+
+    // mRemoteNG, dans une catégorie choisie.
+    app.ws.db.create_category(None, "Sites").await.unwrap();
+    app.reload().await.unwrap();
+    app.selected = 0;
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('I')),
+            k(KeyCode::Right),
+            k(KeyCode::Tab),
+            ctrl('u'),
+        ],
+    )
+    .await;
+    typ(&mut app, &dir.join("cons.xml").display().to_string()).await;
+    press(
+        &mut app,
+        &[k(KeyCode::Tab), k(KeyCode::Right), k(KeyCode::Enter)],
+    )
+    .await;
+    status_has(&app, "1 hôte(s) importé(s)");
+    status_has(&app, "1 catégorie(s)");
+    let sw = app.ws.db.host_by_name("sw9").await.unwrap();
+    let cats = app.ws.db.categories().await.unwrap();
+    let labo = cats.iter().find(|c| Some(c.id) == sw.category_id).unwrap();
+    assert_eq!(labo.name, "Labo");
+    let parent = cats.iter().find(|c| Some(c.id) == labo.parent_id).unwrap();
+    assert_eq!(parent.name, "Sites");
+    std::fs::remove_dir_all(dir).unwrap();
+}

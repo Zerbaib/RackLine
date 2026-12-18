@@ -821,6 +821,7 @@ fn draw_help(f: &mut Frame) {
         ("[ / ]", "monter / descendre la catégorie"),
         ("v", "coffre : identifiants et clés SSH"),
         ("S", "réglages : tunnel WireGuard, verrouillage"),
+        ("I", "importer des hôtes (~/.ssh/config, mRemoteNG)"),
         ("F5", "recharger depuis la base"),
         ("m", "relever les métriques de l'hôte"),
         ("L", "verrouiller le coffre"),
