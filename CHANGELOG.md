@@ -8,7 +8,14 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
-## v1.4.10 (18/12/2026)
+## v1.5.11 (18/12/2026)
+
+```diff
+~) paquets - dépôt APT à l'adresse https://zerbaib.fr/RackLine : apt refusait la redirection de zerbaib.github.io vers http://zerbaib.fr;
+~) version - 1.5.11;
+```
+
+## v1.4.9 (18/12/2026)
 
 ```diff
 +) cœur - mode hors ligne : cache local chiffré de la base, utilisable 30 min après le dernier contact (lecture seule), lancement possible hors ligne;
@@ -16,7 +23,6 @@ Chaque ligne suit le format `X) partie - description;` :
 +) tui - mode hors ligne : bandeau et pastille de la base, alertes (chute, fin du cache, retour), journal (J), nouvel essai (R), modifications bloquées;
 +) gui - mode hors ligne : pastille et bandeau de la base, alertes, journal, bouton Réessayer, boutons de modification désactivés;
 +) doc - README : section « Mode hors ligne »;
-~) paquets - dépôt APT à l'adresse https://zerbaib.fr/RackLine : apt refusait la redirection de zerbaib.github.io vers http://zerbaib.fr;
 ```
 
 ## v1.3.6 (18/12/2026)
