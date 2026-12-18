@@ -57,6 +57,11 @@ pub struct Status {
     pub unlocked: bool,
     pub tunnel_enabled: bool,
     pub tunnel_address: String,
+    /// Tunnel monté (coffre ouvert et tunnel activé).
+    pub tunnel_mounted: bool,
+    /// Secondes depuis la dernière poignée de main WireGuard.
+    pub tunnel_handshake: Option<u64>,
+    pub tunnel_up: bool,
     pub database: String,
     pub lock_after_minutes: u32,
     pub hosts: usize,
@@ -134,6 +139,9 @@ pub struct Settings {
     #[serde(default)]
     pub private_key: String,
     pub has_private_key: bool,
+    /// Clé publique de Rackline, à déclarer chez le pair (lecture seule).
+    #[serde(default)]
+    pub public_key: String,
     pub lock_after_minutes: u32,
 }
 
@@ -184,11 +192,18 @@ impl GuiState {
             Some(ws) => ws.db.hosts().await.map(|h| h.len()).unwrap_or(0),
             None => 0,
         };
+        let tunnel = inner.ws.as_ref().and_then(Workspace::tunnel_status);
         Status {
             configured: self.config_path.exists(),
             unlocked: inner.ws.is_some(),
             tunnel_enabled: config.tunnel.enabled,
             tunnel_address: config.tunnel.address.clone(),
+            tunnel_mounted: tunnel.is_some(),
+            tunnel_handshake: tunnel
+                .as_ref()
+                .and_then(|t| t.handshake)
+                .map(|d| d.as_secs()),
+            tunnel_up: tunnel.as_ref().is_some_and(|t| t.up()),
             database: format!(
                 "{}@{}:{}",
                 config.database.name, config.database.host, config.database.port
@@ -517,6 +532,7 @@ impl GuiState {
                 keepalive: c.tunnel.keepalive,
                 private_key: String::new(),
                 has_private_key: c.tunnel.private_key.is_some(),
+                public_key: ws.wg_public_key().unwrap_or_default(),
                 lock_after_minutes: c.vault.lock_after_minutes,
             })
         })
@@ -525,7 +541,9 @@ impl GuiState {
 
     pub async fn save_settings(&self, s: Settings) -> Result<()> {
         self.with_ws(async |ws| {
-            let local = ws.local_key().clone();
+            if !s.private_key.trim().is_empty() {
+                ws.set_wg_private_key(&s.private_key)?;
+            }
             let c = &mut ws.config;
             c.tunnel.enabled = s.tunnel_enabled;
             c.tunnel.address = s.tunnel_address.trim().into();
@@ -533,14 +551,14 @@ impl GuiState {
             c.tunnel.endpoint = s.endpoint.trim().into();
             c.tunnel.allowed_ips = s.allowed_ips.trim().into();
             c.tunnel.keepalive = s.keepalive;
-            if !s.private_key.trim().is_empty() {
-                c.set_wg_private_key(&local, s.private_key.trim())?;
-            }
             c.vault.lock_after_minutes = s.lock_after_minutes;
             if c.tunnel.enabled && c.tunnel.private_key.is_none() {
                 return Err(Error::Invalid(
                     "tunnel activé sans clé privée WireGuard".into(),
                 ));
+            }
+            if c.tunnel.enabled {
+                rackline_core::tunnel::check(&c.tunnel)?;
             }
             ws.save_config()
         })
