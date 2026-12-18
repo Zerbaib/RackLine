@@ -8,6 +8,7 @@ use ratatui::widgets::{
     Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap,
 };
 
+use rackline_core::cache::{self, EventKind, LinkState};
 use rackline_core::poste::{self, Snapshot};
 
 use super::app::{App, HostMetrics, Item, Mode};
@@ -17,6 +18,7 @@ pub const MUTED: Color = Color::Rgb(120, 130, 145);
 pub const PANEL: Color = Color::Rgb(70, 80, 95);
 pub const OK: Color = Color::Rgb(110, 210, 120);
 pub const WARN: Color = Color::Rgb(235, 185, 80);
+pub const BAD: Color = Color::Rgb(229, 96, 106);
 
 fn block(title: &str) -> Block<'_> {
     Block::default()
@@ -29,40 +31,195 @@ fn block(title: &str) -> Block<'_> {
         ))
 }
 
-/// Zones principales : barre du haut, arbre, panneau de droite, barre du bas.
-fn layout(area: Rect) -> [Rect; 4] {
-    let [top, body, bottom] = Layout::vertical([
+/// Zones principales : barre du haut, bandeau hors ligne (vide si la base
+/// répond), arbre, panneau de droite, barre du bas.
+fn layout(area: Rect, banner: bool) -> [Rect; 5] {
+    let [top, band, body, bottom] = Layout::vertical([
         Constraint::Length(1),
+        Constraint::Length(u16::from(banner)),
         Constraint::Min(5),
         Constraint::Length(1),
     ])
     .areas(area);
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)]).areas(body);
-    [top, left, right, bottom]
+    [top, band, left, right, bottom]
 }
 
 /// Zone d'un terminal de session, cadre exclu, pour un écran `area`.
-pub fn term_area(area: Rect) -> Rect {
-    let [_, _, right, _] = layout(area);
+pub fn term_area(area: Rect, banner: bool) -> Rect {
+    let [_, _, _, right, _] = layout(area, banner);
     let [_, content] = Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).areas(right);
     Block::default().borders(Borders::ALL).inner(content)
 }
 
 pub fn draw(f: &mut Frame, app: &App) {
-    let [top, left, right, bottom] = layout(f.area());
+    let link = app.ws.link_state();
+    let [top, band, left, right, bottom] = layout(f.area(), !link.is_online());
     draw_top(f, app, top);
+    draw_banner(f, app, link, band);
     draw_tree(f, app, left);
     draw_right(f, app, right);
     draw_bottom(f, app, bottom);
+    draw_toast(f, app, right);
 
     match &app.mode {
         Mode::Form(form) => draw_form(f, form),
         Mode::Confirm { question, .. } => draw_confirm(f, question),
         Mode::Help => draw_help(f),
         Mode::Vault { selected } => draw_vault(f, app, *selected),
+        Mode::Journal => draw_journal(f, app),
         _ => {}
     }
+}
+
+/// Segment « MariaDB » de la barre du haut.
+fn db_span(app: &App, link: LinkState) -> Span<'static> {
+    let c = &app.ws.config.database;
+    match link {
+        LinkState::Online => Span::styled(
+            format!("● MariaDB {}@{} ", c.name, c.host),
+            Style::default().fg(OK),
+        ),
+        LinkState::Cached { until, .. } => Span::styled(
+            format!(
+                "▲ MariaDB injoignable · cache encore {} ",
+                cache::duration(until - cache::now())
+            ),
+            Style::default().fg(WARN),
+        ),
+        LinkState::Expired { .. } => Span::styled(
+            "✖ MariaDB hors ligne · cache expiré ".to_owned(),
+            Style::default().fg(BAD),
+        ),
+    }
+}
+
+/// « dans 24 s » jusqu'au prochain essai.
+fn next_probe_text(app: &App) -> String {
+    app.ws
+        .next_probe()
+        .map(|t| format!("dans {}", cache::duration(t - cache::now())))
+        .unwrap_or_else(|| "en cours".into())
+}
+
+/// Bandeau sous la barre du haut quand la base ne répond pas.
+fn draw_banner(f: &mut Frame, app: &App, link: LinkState, area: Rect) {
+    let now = cache::now();
+    let (text, fg, bg) = match link {
+        LinkState::Online => return,
+        LinkState::Cached { since, .. } => (
+            format!(
+                " ▲ Base injoignable depuis {} : travail sur le cache (copie de {}), modifications bloquées · nouvel essai {} · R réessayer · J journal",
+                cache::clock(since),
+                cache::clock(app.ws.cache_taken()),
+                next_probe_text(app)
+            ),
+            Color::Black,
+            WARN,
+        ),
+        LinkState::Expired { since } => (
+            format!(
+                " ✖ Base hors ligne depuis {} ({}), cache expiré à {} · prochain essai {} (toutes les 5 min) · R réessayer · J journal",
+                cache::clock(since),
+                cache::duration(now - since),
+                cache::clock(app.ws.cache_taken() + cache::CACHE_TTL),
+                next_probe_text(app)
+            ),
+            Color::White,
+            BAD,
+        ),
+    };
+    f.render_widget(
+        Paragraph::new(text).style(Style::default().fg(fg).bg(bg).bold()),
+        area,
+    );
+}
+
+fn event_style(kind: EventKind) -> (&'static str, Color) {
+    match kind {
+        EventKind::Down => ("▲", WARN),
+        EventKind::Expired => ("✖", BAD),
+        EventKind::Back => ("✓", OK),
+    }
+}
+
+/// Alerte de la liaison, en bas à droite, quelques secondes.
+fn draw_toast(f: &mut Frame, app: &App, right: Rect) {
+    let Some((e, at)) = &app.toast else { return };
+    if at.elapsed() >= super::app::TOAST || right.width < 20 || right.height < 6 {
+        return;
+    }
+    let (icon, color) = event_style(e.kind);
+    let title = match e.kind {
+        EventKind::Down => "Base MariaDB injoignable",
+        EventKind::Expired => "Cache expiré",
+        EventKind::Back => "Base MariaDB de retour",
+    };
+    let w = 60.min(right.width - 2);
+    let area = Rect {
+        x: right.x + right.width - w - 1,
+        y: right.y + right.height - 5,
+        width: w,
+        height: 4,
+    };
+    f.render_widget(Clear, area);
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(Span::styled(
+                format!("{icon} {title}"),
+                Style::default().fg(color).bold(),
+            )),
+            Line::from(Span::styled(
+                format!("{} · {}", cache::clock(e.at), e.message),
+                Style::default().fg(MUTED),
+            )),
+        ])
+        .wrap(Wrap { trim: true })
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(color)),
+        ),
+        area,
+    );
+}
+
+/// Journal de la liaison avec la base (touche J).
+fn draw_journal(f: &mut Frame, app: &App) {
+    let area = centered(f.area(), 110, 20);
+    f.render_widget(Clear, area);
+    let journal = app.ws.link_journal();
+    let mut lines: Vec<Line> = journal
+        .iter()
+        .rev()
+        .map(|e| {
+            let (icon, color) = event_style(e.kind);
+            Line::from(vec![
+                Span::styled(
+                    format!(" {}  ", cache::clock(e.at)),
+                    Style::default().fg(MUTED),
+                ),
+                Span::styled(format!("{icon} {}", e.message), Style::default().fg(color)),
+            ])
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push(Line::from(Span::styled(
+            " Aucune panne de la base depuis le déverrouillage.",
+            Style::default().fg(MUTED),
+        )));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled(
+        " Les sessions déjà ouvertes restent utilisables. R réessayer · Échap fermer",
+        Style::default().fg(MUTED),
+    )));
+    f.render_widget(
+        Paragraph::new(lines).block(block("Journal de la base")),
+        area,
+    );
 }
 
 /// Âge de la dernière poignée de main WireGuard.
@@ -103,10 +260,7 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
         Span::raw("  "),
         tunnel,
         Span::styled("│ ", Style::default().fg(PANEL)),
-        Span::styled(
-            format!("● MariaDB {}@{} ", c.database.name, c.database.host),
-            Style::default().fg(OK),
-        ),
+        db_span(app, app.ws.link_state()),
         Span::styled("│ ", Style::default().fg(PANEL)),
         Span::styled(
             format!(
@@ -133,7 +287,9 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_tree(f: &mut Frame, app: &App, area: Rect) {
-    let title = if app.search.is_empty() {
+    let title = if matches!(app.ws.link_state(), LinkState::Expired { .. }) {
+        "Hôtes — indisponibles : base hors ligne, cache expiré".to_owned()
+    } else if app.search.is_empty() {
         "Hôtes".to_owned()
     } else {
         format!("Hôtes — « {} »", app.search)
@@ -851,7 +1007,7 @@ fn draw_confirm(f: &mut Frame, q: &str) {
 }
 
 fn draw_help(f: &mut Frame) {
-    let area = centered(f.area(), 58, 27);
+    let area = centered(f.area(), 58, 28);
     f.render_widget(Clear, area);
     let keys = [
         ("↑/↓ j/k", "se déplacer"),
@@ -877,6 +1033,7 @@ fn draw_help(f: &mut Frame) {
         ("I", "importer des hôtes (~/.ssh/config, mRemoteNG)"),
         ("F5", "recharger depuis la base"),
         ("m", "relever les métriques de l'hôte"),
+        ("R / J", "base hors ligne : réessayer / journal"),
         ("L", "verrouiller le coffre"),
         ("q", "quitter"),
     ];

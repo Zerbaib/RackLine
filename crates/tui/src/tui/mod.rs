@@ -252,8 +252,12 @@ async fn run_app<B: Backend>(
     };
     while !app.quit && !app.locked {
         let size = terminal.size()?;
-        let area = ui::term_area(Rect::new(0, 0, size.width, size.height));
+        let area = ui::term_area(
+            Rect::new(0, 0, size.width, size.height),
+            !app.ws.link_state().is_online(),
+        );
         app.resize_terms(area.width, area.height);
+        app.link_tick().await;
         app.pump_sessions();
         app.pump_batches();
         app.pump_metrics();
@@ -288,7 +292,7 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
             normal_key(app, k).await;
             return;
         }
-        Mode::Help => Mode::Normal,
+        Mode::Help | Mode::Journal => Mode::Normal,
         Mode::Search => match k.code {
             KeyCode::Esc => {
                 app.search.clear();
@@ -364,6 +368,11 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
                 KeyCode::Up | KeyCode::Char('k') => Mode::Vault {
                     selected: selected.saturating_sub(1),
                 },
+                KeyCode::Char('n') | KeyCode::Char('i') | KeyCode::Char('d') | KeyCode::Delete
+                    if app.offline_block() =>
+                {
+                    Mode::Vault { selected }
+                }
                 KeyCode::Char('n') => Mode::Form(credential_form()),
                 KeyCode::Char('i') => Mode::Form(key_form()),
                 KeyCode::Char('d') | KeyCode::Delete => match app.vault_entries.get(selected) {
@@ -539,9 +548,19 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
     if alt {
         return;
     }
+    if matches!(
+        k.code,
+        KeyCode::Char('a' | 'e' | 'c' | 'r' | 'd' | '[' | ']' | 'I') | KeyCode::Delete
+    ) && !k.modifiers.contains(KeyModifiers::CONTROL)
+        && app.offline_block()
+    {
+        return;
+    }
     match k.code {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
+        KeyCode::Char('R') => app.retry_link(),
+        KeyCode::Char('J') => app.mode = Mode::Journal,
         KeyCode::Char('L') => app.locked = true,
         KeyCode::Char('v') => app.mode = Mode::Vault { selected: 0 },
         KeyCode::Char('S') => app.mode = Mode::Form(app.settings_form()),
