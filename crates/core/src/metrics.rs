@@ -34,6 +34,15 @@ pub struct RemoteMetrics {
     pub temp: Option<f32>,
     /// Interfaces réseau (hors boucle locale).
     pub interfaces: Vec<String>,
+    /// Nombre de cœurs (threads) visibles.
+    pub cpus: Option<u32>,
+    /// Charge moyenne sur 1 minute.
+    pub load: Option<f32>,
+    pub swap_used: Option<u64>,
+    pub swap_total: Option<u64>,
+    /// Débits réseau en octets par seconde (interfaces physiques).
+    pub net_rx: Option<u64>,
+    pub net_tx: Option<u64>,
 }
 
 impl RemoteMetrics {
@@ -56,7 +65,11 @@ pub const LINUX_SCRIPT: &str = "LC_ALL=C; export LC_ALL; \
 echo '#os'; cat /etc/os-release 2>/dev/null; \
 echo '#kernel'; uname -r; \
 echo '#uptime'; cat /proc/uptime; \
+echo '#cpus'; nproc 2>/dev/null; \
+echo '#load'; cat /proc/loadavg; \
+echo '#netdev'; cat /proc/net/dev; \
 echo '#stat'; head -n1 /proc/stat; sleep 1; head -n1 /proc/stat; \
+echo '#netdev2'; cat /proc/net/dev; \
 echo '#mem'; cat /proc/meminfo; \
 echo '#df'; df -P -k / 2>/dev/null; \
 echo '#temp'; cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null; \
@@ -101,6 +114,34 @@ pub fn cpu_usage(first: &str, second: &str) -> Option<f32> {
     (total > 0).then(|| (total - idle) as f32 * 100.0 / total as f32)
 }
 
+/// Compteurs `(rx, tx)` en octets de `/proc/net/dev`, additionnés sur les
+/// interfaces physiques : pas de boucle locale ni d'interface virtuelle
+/// (conteneurs, ponts, VM), dont le trafic passe déjà par une carte.
+pub fn net_counters(lines: &[&str]) -> Option<(u64, u64)> {
+    const VIRTUAL: &[&str] = &[
+        "lo", "veth", "docker", "br-", "virbr", "vmbr", "tap", "fw", "vnet", "tun", "wg",
+    ];
+    let mut total: Option<(u64, u64)> = None;
+    for line in lines {
+        let Some((name, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        if VIRTUAL.iter().any(|p| name.starts_with(p)) {
+            continue;
+        }
+        let v: Vec<u64> = rest
+            .split_whitespace()
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        if let (Some(rx), Some(tx)) = (v.first(), v.get(8)) {
+            let (r, t) = total.unwrap_or((0, 0));
+            total = Some((r + rx, t + tx));
+        }
+    }
+    total
+}
+
 /// Analyse la sortie de [`LINUX_SCRIPT`].
 pub fn parse_linux(out: &str) -> RemoteMetrics {
     let s = sections(out);
@@ -131,6 +172,21 @@ pub fn parse_linux(out: &str) -> RemoteMetrics {
     if let (Some(total), Some(avail)) = (kb("MemTotal"), kb("MemAvailable").or(kb("MemFree"))) {
         m.mem_total = Some(total);
         m.mem_used = Some(total.saturating_sub(avail));
+    }
+    if let (Some(total), Some(free)) = (kb("SwapTotal"), kb("SwapFree")) {
+        m.swap_total = Some(total);
+        m.swap_used = Some(total.saturating_sub(free));
+    }
+    m.cpus = get("cpus").first().and_then(|l| l.trim().parse().ok());
+    m.load = get("load")
+        .first()
+        .and_then(|l| l.split_whitespace().next()?.parse().ok());
+    // Deux relevés à une seconde d'écart : la différence est un débit.
+    if let (Some((r1, t1)), Some((r2, t2))) =
+        (net_counters(&get("netdev")), net_counters(&get("netdev2")))
+    {
+        m.net_rx = r2.checked_sub(r1);
+        m.net_tx = t2.checked_sub(t1);
     }
     // df -P -k : « /dev/sda1 1K-blocks Used Available Capacity Mounted on »
     if let Some(l) = get("df").iter().skip(1).find(|l| l.ends_with(" /")) {
@@ -246,12 +302,13 @@ pub fn parse_routeros(out: &str) -> RemoteMetrics {
         version: get("version").map(|v| format!("RouterOS {v}")),
         uptime: get("uptime").as_deref().and_then(routeros_duration),
         cpu: get("cpu-load").and_then(|v| v.trim_end_matches('%').parse().ok()),
+        cpus: get("cpu-count").and_then(|v| v.parse().ok()),
         mem_used,
         mem_total,
         disk_used,
         disk_total,
         temp: temps.into_iter().reduce(f32::max),
-        interfaces: Vec::new(),
+        ..Default::default()
     }
 }
 

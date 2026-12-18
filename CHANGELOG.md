@@ -119,4 +119,13 @@ Chaque ligne suit le format `X) partie - description;` :
 +) scripts - options --yes, --tests, --sans-rust, --dry-run (Linux) et -Tests, -SansRust, -DryRun (Windows);
 ~) ci - le job Linux installe ses dépendances avec install-deps.sh et le vérifie avec shellcheck;
 ~) ci - le job Windows exécute install-deps.ps1 à blanc sous PowerShell 5.1 et 7;
++) logo - logo Rackline : une ligne qui relie deux serveurs et un terminal, version complète et version petites tailles (docs/logo);
++) gui - logo dans la barre du haut, l'écran de verrouillage, le premier lancement et le favicon;
+~) gui - icônes de l'application (png, ico) redessinées depuis le logo;
++) docs - logo en tête du README;
++) status - commande rl status (ou rackline status) : toutes les machines en direct, comme top;
++) status - relevés SSH en parallèle (16 au plus), toutes les 5 s, intervalle réglable de 2 à 60 s (+ et -);
++) status - colonnes état, système, CPU, RAM, disque, charge, uptime et débits réseau, détail de la machine choisie;
++) status - tri par CPU, RAM, disque ou nom, regroupement par catégorie, filtre, ouverture dans la TUI (Entrée);
++) metriques - charge, swap, nombre de cœurs et débits réseau des interfaces physiques (Linux), nombre de cœurs (RouterOS);
 ```

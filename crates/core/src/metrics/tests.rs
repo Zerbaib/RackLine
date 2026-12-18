@@ -20,6 +20,13 @@ fn linux_debian_proxmox() {
     assert_eq!(m.disk_percent(), Some(50.0));
     assert_eq!(m.temp, Some(48.0));
     assert_eq!(m.interfaces, vec!["eno1", "vmbr0"]);
+    assert_eq!(m.cpus, Some(16));
+    assert_eq!(m.load, Some(2.15));
+    assert_eq!(m.swap_total, Some(4 * 1024 * 1024 * 1024));
+    assert_eq!(m.swap_used, Some(1024 * 1024 * 1024));
+    // Seule eno1 compte : lo et le pont vmbr0 sont ignorés.
+    assert_eq!(m.net_rx, Some(2 * 1024 * 1024));
+    assert_eq!(m.net_tx, Some(512 * 1024));
 }
 
 #[test]
@@ -38,6 +45,24 @@ fn linux_minimal_alma_sans_capteurs() {
     let m = parse_linux("#kernel\n5.15.0\n");
     assert_eq!(m.version.as_deref(), Some("Linux 5.15.0"));
     assert_eq!(parse_linux(""), RemoteMetrics::default());
+}
+
+#[test]
+fn compteurs_reseau() {
+    let lines = [
+        "Inter-|   Receive |  Transmit",
+        "  eth0:100 1 0 0 0 0 0 0 200 2 0 0 0 0 0 0",
+        "  eth1: 10 1 0 0 0 0 0 0 20 2 0 0 0 0 0 0",
+        "  wg0: 999 1 0 0 0 0 0 0 999 2 0 0 0 0 0 0",
+        "  tap100i0: 999 1 0 0 0 0 0 0 999 2 0 0 0 0 0 0",
+        "  court: 5 1",
+    ];
+    assert_eq!(net_counters(&lines), Some((110, 220)));
+    assert_eq!(net_counters(&["    lo: 1 1 0 0 0 0 0 0 1 1"]), None);
+    // Compteur remis à zéro entre deux relevés : pas de débit.
+    let out = "#netdev\n eth0: 500 0 0 0 0 0 0 0 500 0\n#netdev2\n eth0: 100 0 0 0 0 0 0 0 900 0\n";
+    let m = parse_linux(out);
+    assert_eq!((m.net_rx, m.net_tx), (None, Some(400)));
 }
 
 #[test]
@@ -62,6 +87,8 @@ fn routeros() {
     assert_eq!(m.mem_used, Some(128 * 1024 * 1024));
     assert!(m.disk_used.is_some());
     assert_eq!(m.temp, Some(45.0));
+    assert_eq!(m.cpus, Some(4));
+    assert_eq!(m.net_rx, None);
     // RouterOS 6 : « temperature: 41C ».
     let m = parse_routeros("temperature: 41C\nfree-memory: x\ntotal-memory: 1KiB\n");
     assert_eq!(m.temp, Some(41.0));

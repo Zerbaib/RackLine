@@ -46,8 +46,8 @@ kbd { background: var(--panel2); border: 1px solid var(--line); border-radius: 4
 /* Barre du haut */
 #topbar { display: flex; align-items: center; gap: 10px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .brand { font-weight: 700; font-size: 15px; letter-spacing: .3px; display: flex; gap: 8px; align-items: center; }
-.logo { color: var(--accent); font-size: 18px; }
-.logo.big { font-size: 42px; text-align: center; }
+.logo { width: 20px; height: 20px; display: block; }
+.logo.big { width: 64px; height: 64px; margin: 0 auto 4px; }
 .pill { display: flex; gap: 6px; align-items: center; background: var(--panel2); border: 1px solid var(--line); border-radius: 20px; padding: 3px 10px; color: var(--muted); }
 .search { flex: 1; max-width: 520px; margin-left: auto; }
 .search input { background: var(--panel2); }

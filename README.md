@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo/rackline.svg" alt="Logo Rackline" width="128"></p>
+
 # Rackline
 
 **Rackline** (commande `rackline`, alias `rl`) est un gestionnaire de connexions SSH, en interface terminal (TUI) et en interface graphique (GUI). Il liste tous les serveurs, routeurs et switchs, ouvre les sessions dans des onglets et garde toute la configuration (hôtes, catégories, identifiants, clés) dans une base MariaDB chiffrée côté client : on lance l'appli depuis n'importe quel poste et on retrouve tout, sans rien réimporter.
@@ -23,6 +25,7 @@
 | Transferts de fichiers SFTP (TUI et GUI) | ✅ |
 | Import depuis `~/.ssh/config` et mRemoteNG | ✅ |
 | Vue divisée : deux sessions côte à côte (TUI et GUI) | ✅ |
+| `rl status` : état et usage de toutes les machines en direct, comme `top` | ✅ |
 
 Hôtes pris en charge : Linux (Debian, Ubuntu, AlmaLinux…), Proxmox, MikroTik RouterOS, Cisco IOS, SwOS.
 
@@ -175,9 +178,9 @@ Quand on sélectionne un hôte, Rackline relève ses métriques **sans agent**, 
 
 | Type | Comment | Ce qui remonte |
 |---|---|---|
-| Linux (Debian, Ubuntu, AlmaLinux, Rocky…) | un script POSIX : `/etc/os-release`, `/proc`, `df`, `/sys` | système et noyau, modèle (DMI), uptime, CPU, RAM, disque `/`, température, interfaces |
+| Linux (Debian, Ubuntu, AlmaLinux, Rocky…) | un script POSIX : `/etc/os-release`, `/proc`, `df`, `/sys` | système et noyau, modèle (DMI), uptime, CPU et nombre de cœurs, charge, RAM, swap, disque `/`, température, interfaces, débits réseau |
 | Proxmox | le même script, plus `pveversion` | idem, modèle « Proxmox VE x.y » |
-| MikroTik RouterOS | `/system resource print`, `/system health print` | carte, version, uptime, CPU, RAM, stockage, température |
+| MikroTik RouterOS | `/system resource print`, `/system health print` | carte, version, uptime, CPU et nombre de cœurs, RAM, stockage, température |
 | Cisco IOS, SwOS | pas encore pris en charge | — |
 
 Rien n'est installé sur les hôtes et la même commande sert pour toutes les distributions. La première connexion enregistre l'empreinte SSH, comme une session.
@@ -185,6 +188,30 @@ Rien n'est installé sur les hôtes et la même commande sert pour toutes les di
 | TUI | GUI |
 |---|---|
 | ![Métriques dans la TUI](docs/captures/tui-metriques.png) | ![Métriques dans la GUI](docs/captures/gui-metriques.png) |
+
+## Vue d'ensemble : `rl status`
+
+`rl status` (ou `rackline status`) affiche en direct toutes les machines enregistrées, à la manière de `top`. Après le mot de passe maître, chaque hôte est relevé par SSH, sans agent, en parallèle (16 à la fois au plus), toutes les 5 secondes.
+
+![rl status](docs/captures/rl-status.png)
+
+- **État** : ● en ligne, ● injoignable (avec l'erreur dans le détail), ○ sans identifiant ou type pas encore pris en charge (IOS, SwOS).
+- **Colonnes** : système, CPU, RAM, disque `/`, charge sur 1 minute, uptime et débits réseau des interfaces physiques (les ponts, VM et conteneurs ne sont pas comptés deux fois). RouterOS ne donne ni charge ni débits.
+- **En haut** : le résumé du parc, les métriques de ce poste et l'état du tunnel WireGuard.
+- **En bas** : le détail de la machine choisie (modèle, cœurs, RAM, swap, disque, température, âge du relevé).
+
+| Touche | Action |
+|---|---|
+| `↑` `↓` | choisir une machine |
+| `c` `m` `d` `n` | trier par CPU, RAM, disque ou nom |
+| `g` | revenir au regroupement par catégorie |
+| `/` | filtrer par nom, adresse ou catégorie (Échap efface) |
+| `+` `-` | intervalle de relevé, de 2 à 60 s |
+| `r` | relever tout de suite |
+| `↵` | ouvrir la machine dans la TUI complète |
+| `q` | quitter |
+
+C'est la seule sous-commande : `rackline` seul lance toujours la TUI.
 
 ## Ce poste
 

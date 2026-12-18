@@ -14,7 +14,7 @@ pub const METRICS_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 #[derive(Debug, Clone)]
 pub enum HostMetrics {
     Loading,
-    Ready(RemoteMetrics, Instant),
+    Ready(Box<RemoteMetrics>, Instant),
     Failed(String, Instant),
 }
 
@@ -385,7 +385,7 @@ impl App {
             self.metrics.insert(
                 id,
                 match res {
-                    Ok(m) => HostMetrics::Ready(m, now),
+                    Ok(m) => HostMetrics::Ready(Box::new(m), now),
                     Err(e) => HostMetrics::Failed(e, now),
                 },
             );
