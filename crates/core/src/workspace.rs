@@ -245,7 +245,11 @@ impl Workspace {
             match prepared {
                 Ok((target, known)) => jobs.push((h.id, target, known)),
                 Err(e) => {
-                    let _ = tx.send(Event::Finished(h.id, Err(e.to_string())));
+                    let _ = tx.send(Event::Finished(
+                        h.id,
+                        Err(e.to_string()),
+                        std::time::Instant::now(),
+                    ));
                 }
             }
         }
@@ -260,7 +264,7 @@ impl Workspace {
                 let (tx, db, cmd) = (tx.clone(), db.clone(), cmd.clone());
                 set.spawn(async move {
                     let _permit = permit;
-                    let _ = tx.send(Event::Started(id));
+                    let _ = tx.send(Event::Started(id, std::time::Instant::now()));
                     let out = tx.clone();
                     let res = crate::ssh::run(&target, &known, &cmd, timeout, move |s| {
                         let _ = out.send(Event::Output(id, s));
@@ -276,7 +280,7 @@ impl Workspace {
                         }
                         Err(e) => Err(e.to_string()),
                     };
-                    let _ = tx.send(Event::Finished(id, res));
+                    let _ = tx.send(Event::Finished(id, res, std::time::Instant::now()));
                 });
             }
             while set.join_next().await.is_some() {}
