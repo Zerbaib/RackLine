@@ -113,4 +113,5 @@ Chaque ligne suit le format `X) partie - description;` :
 +) tui - vue divisée (Alt+S) : deux onglets de session côte à côte, terminaux à mi-largeur;
 +) tui - Alt+O pour passer d'un cadre à l'autre, cadre actif marqué;
 ~) gui - vue divisée : cadre actif souligné, clic pour lui donner le focus, onglets SFTP pris en compte;
+~) ci - place disque libérée sur le runner et infos de débogage réduites (la couverture saturait le disque);
 ```
