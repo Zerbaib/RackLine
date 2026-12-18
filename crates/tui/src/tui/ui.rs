@@ -122,7 +122,7 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
         Span::styled("🔓 coffre ouvert ", Style::default().fg(WARN)),
         Span::styled("│ ", Style::default().fg(PANEL)),
         Span::styled(
-            "? aide  / rechercher  h ce poste  v coffre  S réglages  L verrouiller",
+            "? aide  / rechercher  h ce poste  v coffre  S réglages  B sauvegarde  L verrouiller",
             Style::default().fg(MUTED),
         ),
     ]);
@@ -852,6 +852,7 @@ fn draw_help(f: &mut Frame) {
         ("[ / ]", "monter / descendre la catégorie"),
         ("v", "coffre : identifiants et clés SSH"),
         ("S", "réglages : tunnel WireGuard, verrouillage"),
+        ("B", "sauvegarde chiffrée : exporter, restaurer"),
         ("I", "importer des hôtes (~/.ssh/config, mRemoteNG)"),
         ("F5", "recharger depuis la base"),
         ("m", "relever les métriques de l'hôte"),
