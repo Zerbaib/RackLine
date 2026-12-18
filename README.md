@@ -154,6 +154,7 @@ Dans les formulaires : `Tab` / `↓` champ suivant, `←` `→` pour les listes 
 - **Empreintes :** à la première connexion, l'empreinte de l'hôte (`SHA256:…`) est enregistrée en base et affichée. Ensuite, une empreinte différente bloque la connexion. Si l'hôte a été réinstallé, on oublie l'ancienne empreinte (bouton « Oublier l'empreinte » dans la fiche GUI) puis on se reconnecte.
 - **Terminal :** pseudo-terminal `xterm-256color`, couleurs, taille suivie quand la fenêtre change. Dans la TUI, toutes les touches vont au shell sauf `Alt+1..9` (onglets), `Alt+X` (fermer), `Alt+S` (vue divisée) et `Alt+O` (autre cadre).
 - **Verrouillage :** les sessions déjà ouvertes restent actives ; on ne peut plus en ouvrir sans déverrouiller.
+- **Algorithmes :** les plus sûrs sont proposés en premier (curve25519, chacha20-poly1305, AES-GCM, AES-CTR, HMAC-SHA2). Pour les équipements anciens (RouterOS, Cisco IOS, SwOS…), AES-CBC, HMAC-SHA1, Diffie-Hellman et ECDH restent acceptés en dernier recours.
 
 | TUI | GUI |
 |---|---|
