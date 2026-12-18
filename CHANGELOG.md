@@ -8,6 +8,17 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.3.6 (18/12/2026)
+
+```diff
++) paquets - dépôt APT signé sur GitHub Pages : « apt update && apt upgrade » met Rackline à jour;
++) scripts - depot-apt.sh construit le dépôt (InRelease, Release.gpg, clé publique, page d'accueil) à partir des .deb;
++) ci - Release : job « Dépôt APT » après la release, garde les 5 dernières versions et pousse la branche gh-pages;
++) ci - le dépôt APT est testé à chaque essai du workflow : installation de la version précédente puis mise à jour avec apt;
+~) docs - README : ajout du dépôt APT sur une machine et mise en place de la clé de signature;
+~) version - 1.3.6;
+```
+
 ## v1.2.3 (18/12/2026)
 
 ```diff
