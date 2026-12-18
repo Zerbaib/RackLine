@@ -330,6 +330,7 @@ impl App {
             .and_then(|t| t.files.as_mut())
     }
 
+    #[cfg(test)]
     pub fn active_files(&self) -> Option<&super::files::Browser> {
         self.tabs
             .get(self.active_tab)
