@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use rackline_core::Error;
-use rackline_core::config::Config;
+use rackline_core::config::{Config, TunnelInput};
 use rackline_core::workspace::Workspace;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
@@ -154,6 +154,20 @@ async fn unlock_screen<B: Backend>(
         }
         match normalize(k).code {
             KeyCode::Esc => return Ok(None),
+            KeyCode::F(2) if pw.is_empty() => {
+                error = Some("Tapez d'abord le mot de passe maître, puis F2.".into());
+            }
+            KeyCode::F(2) => match Config::open_local(path, &pw) {
+                Ok((config, key)) => {
+                    if let Some(w) = tunnel_screen(terminal, path, events, config, key, &pw).await?
+                    {
+                        return Ok(Some(w));
+                    }
+                    error = None;
+                }
+                Err(Error::BadPassword) => error = Some("Mot de passe incorrect".into()),
+                Err(e) => error = Some(e.to_string()),
+            },
             KeyCode::Enter => {
                 error = Some("Déverrouillage…".into());
                 terminal.draw(|f| ui::draw_lock(f, pw.chars().count(), error.as_deref()))?;
@@ -173,29 +187,75 @@ async fn unlock_screen<B: Backend>(
     }
 }
 
-/// Assistant du premier lancement : accès MariaDB et mot de passe maître.
-async fn setup_screen<B: Backend>(
+/// Champs des réglages du tunnel (premier lancement, écran de verrouillage).
+const TUNNEL_FIELDS: usize = 7;
+
+fn tunnel_fields(t: &TunnelInput) -> Vec<Field> {
+    let onoff = vec!["désactivé".to_owned(), "activé".to_owned()];
+    vec![
+        Field::choice(
+            "Tunnel WG",
+            if t.enabled { "activé" } else { "désactivé" },
+            onoff,
+        ),
+        Field::text("Adresse WG", t.address.clone()),
+        Field::text("Endpoint", t.endpoint.clone()),
+        Field::text("Clé pair", t.peer_public_key.clone()),
+        Field::text("AllowedIPs", t.allowed_ips.clone()),
+        Field::text("Keepalive", t.keepalive.to_string()),
+        Field::secret("Clé privée WG"),
+    ]
+}
+
+fn read_tunnel(f: &[Field]) -> std::result::Result<TunnelInput, String> {
+    Ok(TunnelInput {
+        enabled: f[0].value == "activé",
+        address: f[1].value.clone(),
+        endpoint: f[2].value.clone(),
+        peer_public_key: f[3].value.clone(),
+        allowed_ips: f[4].value.clone(),
+        keepalive: f[5]
+            .value
+            .trim()
+            .parse()
+            .map_err(|_| "keepalive invalide".to_owned())?,
+        private_key: f[6].value.clone(),
+    })
+}
+
+/// Après application des réglages : la clé générée remplace « générer »
+/// dans le champ (le même essai puis la création gardent la même clé), et
+/// la clé publique s'affiche.
+fn tunnel_note(form: &mut Form, at: usize, config: &Config, key: &rackline_core::vault::MasterKey) {
+    if form.fields[at + 6].value.trim() == "générer"
+        && let Ok(k) = config.wg_private_key(key)
+    {
+        form.fields[at + 6].value = k.to_string();
+    }
+    form.note = config
+        .wg_public_key(key)
+        .map(|pk| format!("Clé publique à déclarer chez le pair :\n{pk}"));
+}
+
+/// Réglages du tunnel depuis l'écran de verrouillage : seul le coffre
+/// local est ouvert. ↵ enregistre puis déverrouille.
+async fn tunnel_screen<B: Backend>(
     terminal: &mut Terminal<B>,
     path: &Path,
     events: &mut impl Events,
+    mut config: Config,
+    key: rackline_core::vault::MasterKey,
+    password: &str,
 ) -> Result<Option<Workspace>> {
-    let d = Config::default().database;
     let mut form = Form {
         kind: FormKind::Settings,
-        title: " Premier lancement : configuration ".into(),
-        fields: vec![
-            Field::text("Hôte MariaDB", d.host),
-            Field::text("Port", d.port.to_string()),
-            Field::text("Utilisateur", d.user),
-            Field::text("Base", d.name),
-            Field::secret("Mdp MariaDB"),
-            Field::secret("Mdp maître"),
-            Field::secret("Confirmation"),
-        ],
+        title: " Réglages du tunnel (coffre local, sans la base) ".into(),
+        fields: tunnel_fields(&config.tunnel_input()),
         focus: 0,
         error: None,
         note: None,
     };
+    tunnel_note(&mut form, 0, &config, &key);
     loop {
         terminal.draw(|f| ui::draw_setup(f, &form))?;
         let Some(Event::Key(k)) = events.next(FOREVER)? else {
@@ -208,32 +268,139 @@ async fn setup_screen<B: Backend>(
             FormAction::Cancel => return Ok(None),
             FormAction::Stay => {}
             FormAction::Submit => {
-                let v = |i: usize| form.fields[i].value.clone();
-                if v(5).is_empty() || v(5) != v(6) {
-                    form.error = Some("les mots de passe maîtres sont vides ou différents".into());
-                    continue;
+                let res: std::result::Result<Workspace, String> = async {
+                    let input = read_tunnel(&form.fields)?;
+                    config
+                        .apply_tunnel(&key, &input)
+                        .map_err(|e| e.to_string())?;
+                    tunnel_note(&mut form, 0, &config, &key);
+                    config.save(path).map_err(|e| e.to_string())?;
+                    Workspace::open(path, password)
+                        .await
+                        .map_err(|e| format!("Réglages enregistrés, mais : {e}"))
                 }
-                let Ok(port) = v(1).trim().parse::<u16>() else {
-                    form.error = Some("port invalide".into());
-                    continue;
-                };
-                let mut config = Config::default();
-                config.database.host = v(0).trim().into();
-                config.database.port = port;
-                config.database.user = v(2).trim().into();
-                config.database.name = v(3).trim().into();
-                let res: rackline_core::Result<Workspace> = async {
-                    let key = config.unlock_local(v(5).as_bytes())?;
-                    config.set_db_password(&key, &v(4))?;
-                    config.save(path)?;
-                    Workspace::open(path, &v(5)).await
+                .await;
+                match res {
+                    Ok(w) => return Ok(Some(w)),
+                    Err(e) => form.error = Some(e),
+                }
+            }
+        }
+    }
+}
+
+/// Configuration saisie au premier lancement (base, tunnel, mot de passe
+/// maître), sans l'enregistrer.
+fn setup_config(
+    form: &mut Form,
+) -> std::result::Result<(Config, rackline_core::vault::MasterKey), String> {
+    let v = |i: usize| form.fields[i].value.clone();
+    let (m, c) = (5 + TUNNEL_FIELDS, 6 + TUNNEL_FIELDS);
+    if v(m).is_empty() || v(m) != v(c) {
+        return Err("les mots de passe maîtres sont vides ou différents".into());
+    }
+    let port = v(1)
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| "port invalide".to_owned())?;
+    let mut config = Config::default();
+    config.database.host = v(0).trim().into();
+    config.database.port = port;
+    config.database.user = v(2).trim().into();
+    config.database.name = v(3).trim().into();
+    let key = config
+        .unlock_local(v(m).as_bytes())
+        .map_err(|e| e.to_string())?;
+    config
+        .set_db_password(&key, &v(4))
+        .map_err(|e| e.to_string())?;
+    let input = read_tunnel(&form.fields[5..5 + TUNNEL_FIELDS])?;
+    config
+        .apply_tunnel(&key, &input)
+        .map_err(|e| e.to_string())?;
+    tunnel_note(form, 5, &config, &key);
+    Ok((config, key))
+}
+
+/// Assistant du premier lancement : accès MariaDB et mot de passe maître.
+async fn setup_screen<B: Backend>(
+    terminal: &mut Terminal<B>,
+    path: &Path,
+    events: &mut impl Events,
+) -> Result<Option<Workspace>> {
+    let d = Config::default().database;
+    let mut fields = vec![
+        Field::text("Hôte MariaDB", d.host),
+        Field::text("Port", d.port.to_string()),
+        Field::text("Utilisateur", d.user),
+        Field::text("Base", d.name),
+        Field::secret("Mdp MariaDB"),
+    ];
+    fields.extend(tunnel_fields(&TunnelInput {
+        keepalive: 25,
+        ..Default::default()
+    }));
+    fields.push(Field::secret("Mdp maître"));
+    fields.push(Field::secret("Confirmation"));
+    let mut form = Form {
+        kind: FormKind::Settings,
+        title: " Premier lancement · tunnel WireGuard optionnel · F2 tester la connexion ".into(),
+        fields,
+        focus: 0,
+        error: None,
+        note: None,
+    };
+    loop {
+        terminal.draw(|f| ui::draw_setup(f, &form))?;
+        let Some(Event::Key(k)) = events.next(FOREVER)? else {
+            continue;
+        };
+        if k.kind != KeyEventKind::Press {
+            continue;
+        }
+        if normalize(k).code == KeyCode::F(2) {
+            form.error = None;
+            form.note = Some("Essai de la connexion…".into());
+            terminal.draw(|f| ui::draw_setup(f, &form))?;
+            let res = match setup_config(&mut form) {
+                Ok((config, key)) => rackline_core::workspace::test_connection(&config, &key)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            };
+            match res {
+                Ok(msg) => {
+                    let pk = form.note.take().filter(|n| n.starts_with("Clé"));
+                    form.note = Some(match pk {
+                        Some(pk) => format!("{msg}\n{pk}"),
+                        None => msg,
+                    });
+                }
+                Err(e) => {
+                    form.note = None;
+                    form.error = Some(e);
+                }
+            }
+            continue;
+        }
+        match form_key(&mut form, normalize(k)) {
+            FormAction::Cancel => return Ok(None),
+            FormAction::Stay => {}
+            FormAction::Submit => {
+                let res: std::result::Result<Workspace, String> = async {
+                    let (config, _) = setup_config(&mut form)?;
+                    let master = form.fields[5 + TUNNEL_FIELDS].value.clone();
+                    config.save(path).map_err(|e| e.to_string())?;
+                    Workspace::open(path, &master)
+                        .await
+                        .map_err(|e| e.to_string())
                 }
                 .await;
                 match res {
                     Ok(w) => return Ok(Some(w)),
                     Err(e) => {
                         let _ = std::fs::remove_file(path);
-                        form.error = Some(e.to_string());
+                        form.error = Some(e);
                     }
                 }
             }

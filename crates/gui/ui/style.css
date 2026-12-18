@@ -246,3 +246,15 @@ button.sm { padding: 3px 9px; font-size: 12px; }
 .tree-empty { color: var(--muted); padding: 30px 16px; text-align: center; }
 body.offline #btn-add-host, body.offline #btn-add-cat, body.offline #btn-import,
 body.offline #d-edit, body.offline #d-delete { opacity: .4; pointer-events: none; }
+
+/* Tunnel sans la base : premier lancement et écran de verrouillage */
+.grid2 .grid2 { gap: 10px; }
+#setup-wg-fields[hidden] { display: none; }
+.wg-toggle { border-top: 1px solid var(--line); padding-top: 10px; }
+.wg-toggle .muted { font-size: 12px; }
+.wg-pub { background: var(--panel2); border: 1px dashed var(--line); border-radius: 6px; padding: 7px 9px; font: 11px "DejaVu Sans Mono", monospace; color: var(--accent); word-break: break-all; }
+.key-row { display: flex; gap: 8px; } .key-row input { flex: 1; }
+.setup-actions { display: flex; gap: 10px; align-items: center; }
+#setup-test-result.ok { color: var(--ok); } #setup-test-result.bad { color: var(--bad); }
+.small-hint { font-size: 11.5px; }
+#setup-form { width: 640px; max-height: 94vh; overflow: auto; }
