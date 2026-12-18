@@ -18,7 +18,7 @@
 | GUI (Tauri + xterm.js) : arbre, fiche, onglets, coffre, réglages | ✅ |
 | Ce poste : métriques de la machine qui fait tourner Rackline (Linux, Windows) | ✅ |
 | Client SSH intégré, onglets, vérification des empreintes | ✅ |
-| Métriques sans agent (Linux, Proxmox, RouterOS) | ⏳ |
+| Métriques sans agent (Linux, Proxmox, RouterOS) | ✅ |
 | Tunnel WireGuard intégré (optionnel) | ⏳ |
 
 Hôtes pris en charge : Linux (Debian, Ubuntu, AlmaLinux…), Proxmox, MikroTik RouterOS, Cisco IOS, SwOS.
@@ -73,6 +73,7 @@ Arbre des hôtes à gauche, onglets et fiche de l'hôte à droite, barre d'état
 | `v` | Coffre : identifiants et clés SSH |
 | `S` | Réglages : tunnel WireGuard, délai de verrouillage |
 | `F5` | Recharger depuis la base |
+| `m` | Relever les métriques de l'hôte |
 | `L` | Verrouiller le coffre |
 | `?` | Aide |
 | `q` | Quitter |
@@ -99,6 +100,23 @@ Dans les formulaires : `Tab` / `↓` champ suivant, `←` `→` pour les listes 
 | TUI | GUI |
 |---|---|
 | ![Session SSH dans la TUI](docs/captures/tui-ssh.png) | ![Session SSH dans la GUI](docs/captures/gui-ssh.png) |
+
+## Métriques des hôtes
+
+Quand on sélectionne un hôte, Rackline relève ses métriques **sans agent**, par SSH, avec l'identifiant ou la clé de sa fiche. Le relevé se fait en fond et se renouvelle après une minute (`m` dans la TUI, « ↻ rafraîchir » dans la GUI pour forcer). La pastille de l'hôte dans l'arbre passe au vert quand il répond, au rouge s'il échoue.
+
+| Type | Comment | Ce qui remonte |
+|---|---|---|
+| Linux (Debian, Ubuntu, AlmaLinux, Rocky…) | un script POSIX : `/etc/os-release`, `/proc`, `df`, `/sys` | système et noyau, modèle (DMI), uptime, CPU, RAM, disque `/`, température, interfaces |
+| Proxmox | le même script, plus `pveversion` | idem, modèle « Proxmox VE x.y » |
+| MikroTik RouterOS | `/system resource print`, `/system health print` | carte, version, uptime, CPU, RAM, stockage, température |
+| Cisco IOS, SwOS | pas encore pris en charge | — |
+
+Rien n'est installé sur les hôtes et la même commande sert pour toutes les distributions. La première connexion enregistre l'empreinte SSH, comme une session.
+
+| TUI | GUI |
+|---|---|
+| ![Métriques dans la TUI](docs/captures/tui-metriques.png) | ![Métriques dans la GUI](docs/captures/gui-metriques.png) |
 
 ## Ce poste
 

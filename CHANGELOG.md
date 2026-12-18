@@ -70,6 +70,13 @@ Chaque ligne suit le format `X) partie - description;` :
 +) gui - Ctrl+K et Ctrl+L laissés au shell dans un terminal (Ctrl+Maj+K / Ctrl+Maj+L);
 +) tests - serveur SSH de test en mémoire (mot de passe, clé, écho, taille);
 ~) socle - Rust 1.89 minimum (russh);
++) metriques - relevé sans agent par SSH, en fond, renouvelé après une minute;
++) metriques - Linux générique (os-release, /proc, df, /sys) pour Debian, Ubuntu, AlmaLinux…;
++) metriques - Proxmox (pveversion) et MikroTik RouterOS (resource, health);
++) ssh - exécution de commande (exec) à côté des shells interactifs;
++) tui - fiche : modèle, système, uptime, CPU, RAM, disque, température ; touche m;
++) gui - fiche remplie par le relevé, bouton « ↻ rafraîchir », interfaces;
++) tui - gui - pastille de l'hôte verte ou rouge selon le dernier relevé;
 -) cli - sous-commandes retirées : seules la TUI et la GUI sont gardées;
 -) agent - agent de déverrouillage retiré avec la CLI;
 ~) base - délai de connexion à MariaDB limité à 10 s;
