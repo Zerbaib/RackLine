@@ -173,6 +173,10 @@ Il est monté entièrement en espace utilisateur, **sans droits root ni interfac
 - **Quand il s'applique :** au prochain déverrouillage. Le verrouillage libère le tunnel, mais les sessions SSH ouvertes à travers lui continuent.
 - **État :** la barre du haut affiche `● wg 10.66.0.2 · poignée il y a 12 s` quand le tunnel est actif, `◌ … sans poignée de main` si le pair ne répond pas, et `○ direct` quand il est désactivé.
 
+![TUI : session SSH à travers le tunnel](docs/captures/tui-tunnel.png)
+
+![GUI : session et métriques à travers le tunnel](docs/captures/gui-tunnel.png)
+
 Côté pair (serveur WireGuard du site), il suffit de déclarer Rackline comme un client ordinaire :
 
 ```ini
