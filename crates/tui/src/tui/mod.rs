@@ -5,6 +5,7 @@
 
 mod app;
 mod files;
+pub mod status;
 mod term;
 mod ui;
 
@@ -56,13 +57,32 @@ pub async fn run(path: &Path) -> Result<()> {
     res
 }
 
+/// Lance `rl status`. Entrée sur un hôte ouvre la TUI complète dessus.
+pub async fn run_status(path: &Path) -> Result<()> {
+    let mut terminal = ratatui::init();
+    let res = status_then_tui(&mut terminal, path, &mut TerminalEvents).await;
+    ratatui::restore();
+    res
+}
+
+async fn status_then_tui<B: Backend>(
+    terminal: &mut Terminal<B>,
+    path: &Path,
+    events: &mut impl Events,
+) -> Result<()> {
+    match status::status_loop(terminal, path, events).await? {
+        Some((ws, host)) => tui_loop(terminal, path, events, Some(ws), Some(host)).await,
+        None => Ok(()),
+    }
+}
+
 async fn main_loop<B: Backend>(
     terminal: &mut Terminal<B>,
     path: &Path,
     events: &mut impl Events,
 ) -> Result<()> {
     // Premier lancement : assistant de configuration.
-    let mut ws = if path.exists() {
+    let ws = if path.exists() {
         None
     } else {
         match setup_screen(terminal, path, events).await? {
@@ -70,6 +90,18 @@ async fn main_loop<B: Backend>(
             None => return Ok(()),
         }
     };
+    tui_loop(terminal, path, events, ws, None).await
+}
+
+/// Boucle de la TUI : déverrouillage (si `ws` est vide), écran principal,
+/// verrouillage. `select` place la sélection sur un hôte au départ.
+async fn tui_loop<B: Backend>(
+    terminal: &mut Terminal<B>,
+    path: &Path,
+    events: &mut impl Events,
+    mut ws: Option<Workspace>,
+    mut select: Option<rackline_core::model::Id>,
+) -> Result<()> {
     let mut sessions: Vec<app::Tab> = Vec::new();
     loop {
         let w = match ws.take() {
@@ -80,6 +112,14 @@ async fn main_loop<B: Backend>(
             },
         };
         let mut app = App::new(w).await?;
+        if let Some(id) = select.take()
+            && let Some(i) = app
+                .items
+                .iter()
+                .position(|i| matches!(i, Item::Host { host, .. } if host.id == id))
+        {
+            app.selected = i;
+        }
         // Les sessions ouvertes survivent au verrouillage.
         if !sessions.is_empty() {
             app.tabs.append(&mut sessions);
