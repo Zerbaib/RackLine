@@ -241,6 +241,32 @@ async fn backup_restore(
 }
 
 #[tauri::command]
+async fn setup_test(s: State<'_, GuiState>, form: SetupForm) -> R<String> {
+    s.setup_test(form).await.map_err(e)
+}
+
+/// Nouvelle paire de clés WireGuard : (privée, publique).
+#[tauri::command]
+fn wg_generate() -> R<(String, String)> {
+    let (private, public) = rackline_core::tunnel::generate_keypair().map_err(e)?;
+    Ok((private.to_string(), public))
+}
+
+#[tauri::command]
+async fn local_tunnel(s: State<'_, GuiState>, password: String) -> R<api::LocalTunnel> {
+    s.local_tunnel(&password).await.map_err(e)
+}
+
+#[tauri::command]
+async fn save_local_tunnel(
+    s: State<'_, GuiState>,
+    password: String,
+    tunnel: rackline_core::config::TunnelInput,
+) -> R<()> {
+    s.save_local_tunnel(&password, tunnel).await.map_err(e)
+}
+
+#[tauri::command]
 async fn setup(s: State<'_, GuiState>, form: SetupForm) -> R<()> {
     s.setup(form).await.map_err(e)
 }
@@ -364,6 +390,10 @@ fn main() {
     tauri::Builder::default()
         .manage(GuiState::new(path))
         .invoke_handler(tauri::generate_handler![
+            setup_test,
+            wg_generate,
+            local_tunnel,
+            save_local_tunnel,
             link,
             link_retry,
             backup_info,

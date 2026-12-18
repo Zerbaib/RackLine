@@ -142,6 +142,36 @@ pub struct SetupForm {
     pub name: String,
     pub db_password: String,
     pub master: String,
+    /// Tunnel WireGuard, s'il faut le monter pour joindre la base.
+    #[serde(default)]
+    pub tunnel: Option<rackline_core::config::TunnelInput>,
+}
+
+/// Réglages du tunnel ouverts avec le seul coffre local.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LocalTunnel {
+    pub tunnel: rackline_core::config::TunnelInput,
+    pub has_private_key: bool,
+    /// Clé publique à déclarer chez le pair.
+    pub public_key: String,
+}
+
+/// Configuration saisie au premier lancement, sans l'enregistrer.
+fn setup_config(form: &SetupForm) -> Result<(Config, rackline_core::vault::MasterKey)> {
+    if form.master.is_empty() {
+        return Err(Error::Invalid("mot de passe maître vide".into()));
+    }
+    let mut config = Config::default();
+    config.database.host = form.host.trim().into();
+    config.database.port = form.port;
+    config.database.user = form.user.trim().into();
+    config.database.name = form.name.trim().into();
+    let key = config.unlock_local(form.master.as_bytes())?;
+    config.set_db_password(&key, &form.db_password)?;
+    if let Some(t) = &form.tunnel {
+        config.apply_tunnel(&key, t)?;
+    }
+    Ok((config, key))
 }
 
 /// Hôte tel que saisi dans le formulaire.
@@ -316,16 +346,7 @@ impl GuiState {
 
     /// Premier lancement : écrit la configuration et ouvre le coffre.
     pub async fn setup(&self, form: SetupForm) -> Result<()> {
-        if form.master.is_empty() {
-            return Err(Error::Invalid("mot de passe maître vide".into()));
-        }
-        let mut config = Config::default();
-        config.database.host = form.host.trim().into();
-        config.database.port = form.port;
-        config.database.user = form.user.trim().into();
-        config.database.name = form.name.trim().into();
-        let key = config.unlock_local(form.master.as_bytes())?;
-        config.set_db_password(&key, &form.db_password)?;
+        let (config, _) = setup_config(&form)?;
         config.save(&self.config_path)?;
         match Workspace::open(&self.config_path, &form.master).await {
             Ok(ws) => {
@@ -337,6 +358,34 @@ impl GuiState {
                 Err(e)
             }
         }
+    }
+
+    /// Essaie la configuration du premier lancement : tunnel puis base.
+    pub async fn setup_test(&self, form: SetupForm) -> Result<String> {
+        let (config, key) = setup_config(&form)?;
+        rackline_core::workspace::test_connection(&config, &key).await
+    }
+
+    /// Réglages du tunnel avec le seul coffre local (écran de verrouillage).
+    pub async fn local_tunnel(&self, password: &str) -> Result<LocalTunnel> {
+        let (config, key) = Config::open_local(&self.config_path, password)?;
+        Ok(LocalTunnel {
+            tunnel: config.tunnel_input(),
+            has_private_key: config.tunnel.private_key.is_some(),
+            public_key: config.wg_public_key(&key).unwrap_or_default(),
+        })
+    }
+
+    /// Enregistre les réglages du tunnel puis déverrouille.
+    pub async fn save_local_tunnel(
+        &self,
+        password: &str,
+        tunnel: rackline_core::config::TunnelInput,
+    ) -> Result<()> {
+        let (mut config, key) = Config::open_local(&self.config_path, password)?;
+        config.apply_tunnel(&key, &tunnel)?;
+        config.save(&self.config_path)?;
+        self.unlock(password).await
     }
 
     async fn set_ws(&self, ws: Workspace) {

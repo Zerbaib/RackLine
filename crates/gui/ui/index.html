@@ -151,6 +151,8 @@
       <input type="password" id="unlock-password" placeholder="Mot de passe maître" autocomplete="current-password">
       <div class="error" id="unlock-error"></div>
       <button type="submit">Déverrouiller</button>
+      <button type="button" class="ghost" id="btn-lock-tunnel">⚙ Réglages du tunnel</button>
+      <p class="muted small-hint">Ouvre seulement le coffre local : utile quand la base n'est joignable qu'à travers le tunnel.</p>
     </form>
   </div>
 
@@ -165,11 +167,18 @@
         <label>Utilisateur<input name="user" value="rackline"></label>
         <label>Base<input name="name" value="rackline"></label>
         <label class="span2">Mot de passe MariaDB<input name="db_password" type="password"></label>
+        <label class="check span2 wg-toggle"><input type="checkbox" name="wg" id="setup-wg"> Passer par un tunnel WireGuard <span class="muted">— si la base n'est joignable que par le VPN</span></label>
+        <div class="span2 grid2" id="setup-wg-fields" hidden></div>
         <label>Mot de passe maître<input name="master" type="password"></label>
         <label>Confirmation<input name="confirm" type="password"></label>
       </div>
       <div class="error" id="setup-error"></div>
-      <button type="submit">Créer le coffre</button>
+      <div class="setup-actions">
+        <button type="button" class="ghost" id="setup-test">Tester la connexion</button>
+        <span id="setup-test-result" class="muted"></span>
+        <span class="spacer"></span>
+        <button type="submit">Créer le coffre</button>
+      </div>
     </form>
   </div>
 
