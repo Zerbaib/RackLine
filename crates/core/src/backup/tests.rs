@@ -70,7 +70,7 @@ fn compteurs_et_textes() {
         },
         kept_hosts: 0,
     };
-    assert_eq!(r.summary(), "− 2 hôtes actuels · + 5 hôtes");
+    assert_eq!(r.summary(), "existant remplacé : 2 hôtes · + 5 hôtes");
     assert!(Mode::Merge.label().starts_with("fusionner"));
     assert!(Mode::Replace.label().starts_with("remplacer"));
     assert!(default_file_name().starts_with("rackline-sauvegarde-"));
