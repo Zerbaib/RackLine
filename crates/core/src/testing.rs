@@ -485,6 +485,8 @@ pub async fn wg_peer() -> WgPeer {
         endpoint: "127.0.0.1:9".into(),
         allowed_ips: "10.66.0.2/32".into(),
         keepalive: 0,
+        // MTU de wg-quick côté serveur, plus petite côté client.
+        mtu: 1420,
         private_key: None,
         preshared_key: None,
     };
@@ -499,6 +501,7 @@ pub async fn wg_peer() -> WgPeer {
         endpoint: format!("127.0.0.1:{}", tunnel.local_port),
         allowed_ips: "10.66.0.0/24".into(),
         keepalive: 0,
+        mtu: crate::tunnel::DEFAULT_MTU,
         private_key: None,
         preshared_key: None,
     };

@@ -37,10 +37,14 @@ use zeroize::Zeroizing;
 use crate::config::TunnelConfig;
 use crate::{Error, Result};
 
-/// MTU dans le tunnel (valeur par défaut de wg-quick).
-const MTU: usize = 1420;
+/// MTU par défaut dans le tunnel. Plus bas que les 1420 de wg-quick :
+/// la taille des segments TCP annoncée au pair en découle, et des
+/// datagrammes WireGuard trop gros se perdent sur les liens à MTU réduite
+/// (4G, PPPoE, tunnels imbriqués) : les petits échanges passent, les
+/// gros paquets (certificat TLS de MariaDB par exemple) restent bloqués.
+pub const DEFAULT_MTU: u16 = 1280;
 /// Taille des tampons UDP (paquet + en-têtes WireGuard).
-const UDP_BUF: usize = MTU + 128;
+const UDP_BUF: usize = 2048;
 /// Tampons TCP de chaque connexion dans la pile virtuelle.
 const TCP_BUF: usize = 256 * 1024;
 /// Délai maximal entre deux tours du pilote (minuteries WireGuard).
@@ -135,6 +139,8 @@ pub struct Settings {
     /// Réseaux joints par le tunnel.
     pub allowed: Vec<Net>,
     pub keepalive: Option<u16>,
+    /// MTU dans le tunnel.
+    pub mtu: u16,
 }
 
 impl std::fmt::Debug for Settings {
@@ -145,6 +151,7 @@ impl std::fmt::Debug for Settings {
             .field("address", &self.address)
             .field("allowed", &self.allowed)
             .field("keepalive", &self.keepalive)
+            .field("mtu", &self.mtu)
             .field("preshared_key", &self.preshared_key.is_some())
             .finish_non_exhaustive()
     }
@@ -178,6 +185,7 @@ impl Settings {
             address: Net::parse(&c.address)?.addr,
             allowed: Net::parse_list(&c.allowed_ips)?,
             keepalive: Some(c.keepalive).filter(|k| *k > 0),
+            mtu: c.mtu.clamp(576, 1420),
         })
     }
 
@@ -194,6 +202,10 @@ pub struct Status {
     pub handshake: Option<Duration>,
     pub tx_bytes: u64,
     pub rx_bytes: u64,
+    /// Datagrammes UDP reçus du pair, poignée de main comprise : s'il en
+    /// arrive sans poignée de main réussie, le pair répond mais les clés
+    /// ne concordent pas (le plus souvent la clé pré-partagée).
+    pub datagrams_rx: u64,
 }
 
 impl Status {
@@ -252,7 +264,7 @@ impl std::fmt::Debug for Tunnel {
 
 impl Tunnel {
     /// Monte le tunnel : socket UDP vers le pair et pilote en tâche de fond.
-    /// La poignée de main se fait à la première connexion.
+    /// La poignée de main part dès le montage.
     pub async fn start(settings: Settings) -> Result<Self> {
         let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
         let local_port = udp.local_addr()?.port();
@@ -272,6 +284,7 @@ impl Tunnel {
             udp,
             settings.endpoint,
             settings.address,
+            settings.mtu,
             cmd.downgrade(),
             status.clone(),
         );
@@ -287,9 +300,23 @@ impl Tunnel {
         })
     }
 
-    /// Vrai si l'adresse passe par le tunnel (AllowedIPs).
+    /// Vrai si l'adresse passe par le tunnel (AllowedIPs). Le poste
+    /// lui-même (127.0.0.0/8) reste toujours en direct, même avec
+    /// `0.0.0.0/0`.
     pub fn routes(&self, ip: Ipv4Addr) -> bool {
-        self.allowed.iter().any(|n| n.contains(ip))
+        !ip.is_loopback() && self.allowed.iter().any(|n| n.contains(ip))
+    }
+
+    /// Attend la première poignée de main, au plus `delay`, et rend l'état.
+    pub async fn wait_handshake(&self, delay: Duration) -> Status {
+        let end = tokio::time::Instant::now() + delay;
+        loop {
+            let st = self.status();
+            if st.handshake.is_some() || tokio::time::Instant::now() >= end {
+                return st;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// État courant (poignée de main, octets échangés).
@@ -395,8 +422,8 @@ async fn bridge(
 }
 
 /// Interface réseau virtuelle : les paquets IP passent par des files.
-#[derive(Default)]
 struct VirtualDevice {
+    mtu: usize,
     /// Paquets reçus du tunnel, à donner à la pile.
     rx: VecDeque<Vec<u8>>,
     /// Paquets produits par la pile, à chiffrer.
@@ -440,7 +467,7 @@ impl Device for VirtualDevice {
     fn capabilities(&self) -> DeviceCapabilities {
         let mut c = DeviceCapabilities::default();
         c.medium = Medium::Ip;
-        c.max_transmission_unit = MTU;
+        c.max_transmission_unit = self.mtu;
         c
     }
 }
@@ -485,6 +512,8 @@ struct Driver {
     cmd: mpsc::WeakUnboundedSender<Cmd>,
     status: Arc<Mutex<Status>>,
     buf: Vec<u8>,
+    /// Datagrammes reçus du pair.
+    datagrams_rx: u64,
 }
 
 fn now() -> smoltcp::time::Instant {
@@ -508,10 +537,15 @@ impl Driver {
         udp: UdpSocket,
         peer: SocketAddr,
         address: Ipv4Addr,
+        mtu: u16,
         cmd: mpsc::WeakUnboundedSender<Cmd>,
         status: Arc<Mutex<Status>>,
     ) -> Self {
-        let mut device = VirtualDevice::default();
+        let mut device = VirtualDevice {
+            mtu: usize::from(mtu),
+            rx: VecDeque::new(),
+            tx: VecDeque::new(),
+        };
         let mut config = IfaceConfig::new(HardwareAddress::Ip);
         // Graine et premier port aléatoires : après un redémarrage, les
         // nouvelles connexions ne retombent pas sur celles d'avant, que le
@@ -539,11 +573,19 @@ impl Driver {
             cmd,
             status,
             buf: vec![0u8; UDP_BUF],
+            datagrams_rx: 0,
         }
     }
 
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
         let mut udp_buf = vec![0u8; UDP_BUF];
+        // Poignée de main dès le montage : l'état du tunnel dit tout de
+        // suite si le pair répond, même si rien ne passe encore par lui.
+        if let TunnResult::WriteToNetwork(out) =
+            self.tunn.format_handshake_initiation(&mut self.buf, false)
+        {
+            let _ = self.udp.send_to(out, self.peer).await;
+        }
         let mut timers = tokio::time::interval(TICK);
         loop {
             self.step().await;
@@ -584,6 +626,7 @@ impl Driver {
 
     /// Paquet UDP reçu du pair.
     async fn incoming(&mut self, datagram: &[u8], from: SocketAddr) {
+        self.datagrams_rx += 1;
         let mut input = datagram;
         loop {
             match self.tunn.decapsulate(Some(from.ip()), input, &mut self.buf) {
@@ -619,6 +662,7 @@ impl Driver {
                 handshake,
                 tx_bytes: tx as u64,
                 rx_bytes: rx as u64,
+                datagrams_rx: self.datagrams_rx,
             };
         }
     }

@@ -8,6 +8,23 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.9.31 (19/12/2026)
+
+```diff
+~) tunnel - MTU de 1280 par défaut au lieu de 1420 : sur un lien à MTU réduite, les gros paquets (TLS de MariaDB) se perdaient et la base ne répondait pas (« pool timed out »);
++) tunnel - MTU réglable par « mtu » dans [tunnel] du fichier local (576 à 1420);
+~) version - 1.9.31;
+```
+
+## v1.8.29 (19/12/2026)
+
+```diff
+~) tunnel - poignée de main dès le montage, sans attendre une première connexion;
+~) tunnel - le poste lui-même (127.0.0.0/8) reste toujours en direct, même avec AllowedIPs = 0.0.0.0/0;
+~) cœur - « Tester la connexion » dit pourquoi : pair muet (endpoint, clés publiques), pair qui répond sans poignée de main (clé pré-partagée), base hors AllowedIPs, base injoignable à travers le tunnel;
+~) version - 1.8.29;
+```
+
 ## v1.8.27 (19/12/2026)
 
 ```diff

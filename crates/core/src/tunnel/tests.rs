@@ -44,6 +44,7 @@ fn config(endpoint: &str, key: &str) -> TunnelConfig {
         endpoint: endpoint.into(),
         allowed_ips: "10.8.0.0/24, 192.168.10.0/24".into(),
         keepalive: 25,
+        mtu: crate::tunnel::DEFAULT_MTU,
         private_key: None,
         preshared_key: None,
     }
@@ -94,6 +95,19 @@ async fn reglages() {
             .unwrap()
             .keepalive,
         None
+    );
+    // MTU bornée à 576..=1420.
+    for (m, attendu) in [(9000, 1420), (0, 576), (1280, 1280)] {
+        c.mtu = m;
+        let s = Settings::from_config(&c, &privee, None).await.unwrap();
+        assert_eq!(s.mtu, attendu);
+    }
+    assert_eq!(
+        crate::config::Config::from_toml("[tunnel]\nenabled = true\n")
+            .unwrap()
+            .tunnel
+            .mtu,
+        DEFAULT_MTU
     );
     // Clé pré-partagée : jamais dans le Debug, refusée si mal formée.
     let (psk, _) = generate_keypair().unwrap();
@@ -156,7 +170,9 @@ async fn echo_a_travers_le_tunnel() {
     peer.tunnel.listen(7, echo_server().await);
     let t = client(&peer).await;
     assert!(format!("{t:?}").contains("10.66.0.2"));
-    assert!(!t.status().up());
+    // La poignée de main part dès le montage, sans connexion.
+    let st = t.wait_handshake(Duration::from_secs(10)).await;
+    assert!(st.up() && st.datagrams_rx >= 1, "{st:?}");
     assert!(t.routes(WG_PEER_IP));
     assert!(!t.routes(Ipv4Addr::new(192, 168, 1, 1)));
 
@@ -317,6 +333,25 @@ async fn cle_pre_partagee_differente() {
         let mut b = [0u8; 7];
         let lu = tokio::time::timeout(Duration::from_secs(2), s.read_exact(&mut b)).await;
         assert!(!matches!(lu, Ok(Ok(_))), "écho reçu sans la bonne clé");
-        assert!(!t.status().up());
+        let st = t.wait_handshake(Duration::from_millis(200)).await;
+        assert!(!st.up());
+        // Le pair répond quand même : c'est ce qui distingue une clé
+        // pré-partagée fausse d'un pair muet.
+        assert!(st.datagrams_rx >= 1, "{st:?}");
     }
+}
+
+/// Avec AllowedIPs = 0.0.0.0/0, le poste lui-même reste en direct.
+#[tokio::test]
+async fn boucle_locale_jamais_dans_le_tunnel() {
+    let peer = wg_peer().await;
+    let mut c = peer.client.clone();
+    c.allowed_ips = "0.0.0.0/0".into();
+    let s = Settings::from_config(&c, &peer.client_private_key, Some(&peer.preshared_key))
+        .await
+        .unwrap();
+    let t = Tunnel::start(s).await.unwrap();
+    assert!(t.routes(Ipv4Addr::new(192, 168, 1, 1)));
+    assert!(!t.routes(Ipv4Addr::LOCALHOST));
+    assert!(!t.routes(Ipv4Addr::new(127, 0, 1, 1)));
 }
