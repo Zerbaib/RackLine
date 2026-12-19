@@ -1,0 +1,80 @@
+Package: rackline
+Architecture: amd64
+Version: 1.1.0
+Priority: optional
+Maintainer: Hugo Hennetin <Zerbaib>
+Installed-Size: 39716
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+Filename: pool/main/r/rackline/rackline_1.1.0_amd64.deb
+Size: 16600214
+MD5sum: 06558fb2791f50313b0c16c0652ca117
+SHA1: df1ecf5a382bccb401da98ae85bb852a9994280e
+SHA256: 7d69c52ebc3731cff83dd51e7f52bfe6cb07ea95a9bd5aa172d9e55852a5b37d
+SHA512: 9b265224312c8639bf183e5604c27736a2d5797e61448f96fbffda533fd34552ca8669e43e4a66ff2348a0f0aa1cf3defd56c2966a89002c7db20c5fb68d8daa
+Description: Gestionnaire de connexions SSH
+ Rackline : gestionnaire de connexions SSH avec coffre chiffré, base MariaDB partagée, métriques sans agent, SFTP et tunnel WireGuard.
+
+Package: rackline
+Architecture: amd64
+Version: 1.3.6
+Priority: optional
+Maintainer: Hugo Hennetin <Zerbaib>
+Installed-Size: 39802
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+Filename: pool/main/r/rackline/rackline_1.3.6_amd64.deb
+Size: 16647558
+MD5sum: 2802089eb89cdce8e5464daa3e453830
+SHA1: 00de7fce5e297e39e6966018aaed11a6abb8a7df
+SHA256: e3ca02c5eeca74b4ed23d25621d06e07372cc36897255ac9506c2f5c94edcba9
+SHA512: f89f2431e98d7fe633701cb89bc5784aa8cee27e5e86a3be20261d1391e64980b4e7887e60bfbbfdadd1073ed4e753382de5e02008ea5ff84cc44035021a9049
+Description: Gestionnaire de connexions SSH
+ Rackline : gestionnaire de connexions SSH avec coffre chiffré, base MariaDB partagée, métriques sans agent, SFTP et tunnel WireGuard.
+
+Package: rackline
+Architecture: amd64
+Version: 1.7.23
+Priority: optional
+Maintainer: Hugo Hennetin <Zerbaib>
+Installed-Size: 46631
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+Filename: pool/main/r/rackline/rackline_1.7.23_amd64.deb
+Size: 19660978
+MD5sum: 5886e9f069f92fd5cbaad5085697bb51
+SHA1: 87ce1810001031e603a8ff87abf1f8bcc673e19b
+SHA256: 20310ff21d78ae98059aeb2a8835f3316309ad61dfb647fc1d6a7d9bb0dda6e0
+SHA512: 0efce737af661a39f1a7ce69c4e9bb16d2587835a678738ef57fc452618c61d740e1dc2e7159bfbdc5cb5499d54c6dc4036c9a55756aea4ff03c2597ba8d7730
+Description: Gestionnaire de connexions SSH
+ Rackline : gestionnaire de connexions SSH avec coffre chiffré, base MariaDB partagée, métriques sans agent, SFTP et tunnel WireGuard.
+
+Package: rackline
+Architecture: amd64
+Version: 1.8.27
+Priority: optional
+Maintainer: Hugo Hennetin <Zerbaib>
+Installed-Size: 46673
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+Filename: pool/main/r/rackline/rackline_1.8.27_amd64.deb
+Size: 19694980
+MD5sum: af1c887a39224e6508eb5f1b5a89c491
+SHA1: fc629dd235d8ac71b1126c5e2acea40ee9129fd8
+SHA256: 427ae373616513259b0f3e3ce6f9f4c32dcc6c477ca8bd47c80c5c7ce577d342
+SHA512: 4a065630c3c8ce2ae534c7b66cb4d7fa889b1a5867d09c113f6642f347d48e54e9a356689fc820df419b1cffb8eb93cac06a87563140e3db04b75e4136b418fd
+Description: Gestionnaire de connexions SSH
+ Rackline : gestionnaire de connexions SSH avec coffre chiffré, base MariaDB partagée, métriques sans agent, SFTP et tunnel WireGuard.
+
+Package: rackline
+Architecture: amd64
+Version: 1.9.31
+Priority: optional
+Maintainer: Hugo Hennetin <Zerbaib>
+Installed-Size: 46759
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0
+Filename: pool/main/r/rackline/rackline_1.9.31_amd64.deb
+Size: 19720264
+MD5sum: 08a465d11267fcb879346bb8b70567b8
+SHA1: 69a309fd9917e1978c0582a689409488c79ae4b5
+SHA256: d941af024a3e8ad70df545933d3c5e1a9e76f4e8e611eca9645fdcf7130efec1
+SHA512: 04efc98dfd2c553c115e612eac48a689abbb01ccb171ff335580add1edfc19df85e5df508a7995fa5f7a33eb013b3aa4aa245237a1e16defd12812183aa8f495
+Description: Gestionnaire de connexions SSH
+ Rackline : gestionnaire de connexions SSH avec coffre chiffré, base MariaDB partagée, métriques sans agent, SFTP et tunnel WireGuard.
+

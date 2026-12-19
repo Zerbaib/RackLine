@@ -1,0 +1,39 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: amd64
+Codename: stable
+Components: main
+Date: Sat, 19 Dec 2026 18:50:41 +0000
+Description: Paquets Rackline
+Label: Rackline
+Origin: Rackline
+Suite: stable
+MD5Sum:
+ 2ce811ea002883e42c9cdabdae68e9c2             3621 main/binary-amd64/Packages
+ adc11c517aa9845794e82e8e1ed6f586             1293 main/binary-amd64/Packages.gz
+SHA1:
+ 9c1fe92846c851fd78eee3a2315d64b81cbe303d             3621 main/binary-amd64/Packages
+ 2815e122719763b1d0a05c83a86c47443d3a0c4b             1293 main/binary-amd64/Packages.gz
+SHA256:
+ 487583d40aa17651827cec10f11df370019ba32d8ae6d02ffaeac0e2f14feb92             3621 main/binary-amd64/Packages
+ 89ab60df8d6cf961bdfbd4d0d55c770a0b7c2b89b12a9dcfcc8a8785b945faa5             1293 main/binary-amd64/Packages.gz
+SHA512:
+ aad9fefe6937391b011c87b5d97bd01220e77b706b90d1f7f5973f2fdd26daaed66f93af444be3d7205237c08d1f3aa5662f7d704dfcc9316bacad5040c1959e             3621 main/binary-amd64/Packages
+ a42f65d5d99ee2d87a3c31a1d902268e02c9c805c1ab0c553a0d80ff74e28b495b429cc9dd9674c56a79fd491814438b0b5f50ddc6bb36c289c0f5ee7d4097aa             1293 main/binary-amd64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEE+DnIpJw26U4VHu3Uz3pa6CeoQBQFAmsm0gEACgkQz3pa6Ceo
+QBTL/xAAp5egRXV2CoK1w8Bwlx07PYobohf0jNxRp30wztsZdmkb4RTbFDFdzrqj
+x5b8UCfCJEO3bcUTVcXaowtomo8rmxw00K0s8STE5+DCdQm7BB9rDRyP8o2hzeSv
+G2/BhFpqQcNLwAD4pF/7vgRP0LQlOFEaG/HwA84snUr/UmOlI4Ml4RdPtrGPMH24
+oOWqxKzAwk8X5vtuRwHZopJMNHJW1FuZ1PXiX1rbk7IjpwJd34iUiYizl38v/sru
+oMh9n0lBhRAgNN4wOXO9GVI+jBYMzqlzY5pJSbMqGYiGEhlkD3xo8MsbnFDvJiwJ
+Hdp9QgnOfQ+K+2yKBSwROwCnmUxlsFDDUUkgyF8J62tFMvixwPBmJKWcgK0gYrES
+7C9P7ybIqVTXrkxZFnbhVluG4fkqVLajqr9ZpUjSaLuD23ZIrGObQoODIgMxEitA
++/atSQqO7ZdoL7UbChKdgg8ljMX5cWSHrxsZRtMoR5F6iC++v/4z9EE5H3c1DLmr
+MMreMVvOgem3CCUG6bkbCqz7/GioruWZCPyQltelegG6n+wM19h0UqEgI+3u3gRq
+IBeBj7MelMTXj6Y6tFOd6M9lHuQ9/Wx7JeGKx/WyWg/Ssi+ypFJ9uvc9L/bPA5dv
+8+UDKkvc8M4eH9OhUTlsb2AsT76G+wN2W+UlU9UgZlklcN7d3YE=
+=uLlM
+-----END PGP SIGNATURE-----

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Dépôt APT Rackline</title>
+<style>
+body { font-family: system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+pre { background: #f3f3f3; padding: .8rem; overflow-x: auto; }
+code { font-size: .95em; }
+</style>
+</head>
+<body>
+<h1>Dépôt APT Rackline</h1>
+<p>Ajouter le dépôt (une seule fois) :</p>
+<pre><code>sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://zerbaib.fr/RackLine/rackline.gpg | sudo tee /etc/apt/keyrings/rackline.gpg &gt; /dev/null
+echo "deb [signed-by=/etc/apt/keyrings/rackline.gpg] https://zerbaib.fr/RackLine stable main" \
+  | sudo tee /etc/apt/sources.list.d/rackline.list
+sudo apt update
+sudo apt install rackline</code></pre>
+<p>Ensuite, <code>sudo apt update &amp;&amp; sudo apt upgrade</code> installe les nouvelles versions.</p>
+<p>Empreinte de la clé de signature : <code>F839C8A49C36E94E151EEDD4CF7A5AE827A84014</code></p>
+<p><a href="https://github.com/Zerbaib/RackLine">Code source et releases</a></p>
+</body>
+</html>
