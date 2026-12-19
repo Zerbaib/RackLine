@@ -68,6 +68,9 @@ pub struct TunnelConfig {
     pub allowed_ips: String,
     /// Keepalive en secondes (0 = désactivé).
     pub keepalive: u16,
+    /// MTU dans le tunnel (576 à 1420). Les 1280 par défaut passent sur
+    /// presque tous les liens.
+    pub mtu: u16,
     /// Clé privée WireGuard chiffrée avec la clé maître locale.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub private_key: Option<Sealed>,
@@ -86,6 +89,7 @@ impl Default for TunnelConfig {
             endpoint: String::new(),
             allowed_ips: "0.0.0.0/0".into(),
             keepalive: 25,
+            mtu: crate::tunnel::DEFAULT_MTU,
             private_key: None,
             preshared_key: None,
         }
