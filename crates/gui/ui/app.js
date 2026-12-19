@@ -1053,29 +1053,28 @@ function probeModal(p) {
 
 async function settingsModal() {
   const s = await call("settings");
+  const t = {
+    address: s.tunnel_address, endpoint: s.endpoint, peer_public_key: s.peer_public_key,
+    allowed_ips: s.allowed_ips, keepalive: s.keepalive, public_key: s.public_key,
+  };
   modal("Réglages", `
-    ${settingsTabs("general")}
     <form class="grid2">
       <label class="check span2"><input type="checkbox" name="tunnel_enabled" ${s.tunnel_enabled ? "checked" : ""}> Tunnel WireGuard intégré (sinon connexion directe)</label>
-      <label>Adresse dans le tunnel<input name="tunnel_address" value="${esc(s.tunnel_address)}" placeholder="10.66.0.2"></label>
-      <label>Endpoint du pair<input name="endpoint" value="${esc(s.endpoint)}" placeholder="vpn.example.net:51820"></label>
-      <label class="span2">Clé publique du pair<input name="peer_public_key" value="${esc(s.peer_public_key)}"></label>
-      <label>Réseaux (AllowedIPs)<input name="allowed_ips" value="${esc(s.allowed_ips)}"></label>
-      <label>Keepalive (s)<input name="keepalive" type="number" value="${s.keepalive}"></label>
-      <label class="span2">Clé privée WireGuard ${s.has_private_key ? "(enregistrée, laisser vide pour la garder)" : ""}<input name="private_key" type="password" placeholder="base64, ou « générer » pour une nouvelle paire"></label>
-      ${s.public_key ? `<label class="span2">Clé publique de Rackline (à déclarer chez le pair)<input readonly value="${esc(s.public_key)}" onclick="this.select()"></label>` : ""}
+      ${tunnelFieldsHtml(t, s.has_private_key, s.has_preshared_key)}
       <label class="span2">Verrouillage après inactivité (minutes, 0 = jamais)<input name="lock" type="number" value="${s.lock_after_minutes}"></label>
     </form>`, async (f) => {
+    const w = readTunnel(f, f.get("tunnel_enabled") === "on");
     await call("save_settings", { settings: {
-      tunnel_enabled: f.get("tunnel_enabled") === "on", tunnel_address: f.get("tunnel_address"),
-      peer_public_key: f.get("peer_public_key"), endpoint: f.get("endpoint"), allowed_ips: f.get("allowed_ips"),
-      keepalive: Number(f.get("keepalive")), private_key: f.get("private_key"), has_private_key: s.has_private_key,
+      tunnel_enabled: w.enabled, tunnel_address: w.address,
+      peer_public_key: w.peer_public_key, endpoint: w.endpoint, allowed_ips: w.allowed_ips,
+      keepalive: w.keepalive, private_key: w.private_key, has_private_key: s.has_private_key,
+      preshared_key: w.preshared_key, has_preshared_key: s.has_preshared_key,
       public_key: "", lock_after_minutes: Number(f.get("lock")),
     } });
     await refreshStatus();
     message("Réglages enregistrés (le tunnel s'applique au prochain déverrouillage).");
   });
-  bindSettingsTabs();
+  bindKeyGen($("modal-body"));
 }
 
 // ---------- événements ----------
@@ -1097,9 +1096,12 @@ $("unlock-form").onsubmit = async (e) => {
 
 // ---------- tunnel WireGuard sans la base ----------
 
-// Champs du tunnel : premier lancement et écran de verrouillage.
-function tunnelFieldsHtml(t, hasKey) {
+// Champs du tunnel : premier lancement, écran de verrouillage, réglages.
+function tunnelFieldsHtml(t, hasKey, hasPsk) {
   return `
+    <div class="span2 wg-import-row"><button type="button" class="ghost wg-import">⇩ Importer un fichier .conf</button>
+      <span class="muted">remplit les champs depuis le fichier WireGuard du pair</span>
+      <input type="file" class="wg-import-file" accept=".conf,text/plain" hidden></div>
     <label>Adresse dans le tunnel<input name="wg_address" value="${esc(t.address)}" placeholder="10.66.0.3"></label>
     <label>Keepalive (s)<input name="wg_keepalive" type="number" value="${t.keepalive ?? 25}"></label>
     <label class="span2">Endpoint du pair (hôte:port)<input name="wg_endpoint" value="${esc(t.endpoint)}" placeholder="vpn.exemple.fr:51820"></label>
@@ -1107,7 +1109,10 @@ function tunnelFieldsHtml(t, hasKey) {
     <label class="span2">AllowedIPs (seulement la base conseillé)<input name="wg_allowed" value="${esc(t.allowed_ips)}" placeholder="10.66.0.1/32"></label>
     <label class="span2">Clé privée de ce poste${hasKey ? " (vide = inchangée)" : ""}
       <span class="key-row"><input name="wg_private" type="password" placeholder="${hasKey ? "•••• enregistrée" : "coller la clé, ou générer"}"><button type="button" class="ghost wg-gen">Générer</button></span></label>
-    <div class="span2 wg-pub-box" ${t.public_key ? "" : "hidden"}><span class="muted">Clé publique à déclarer chez le pair :</span><div class="wg-pub">${esc(t.public_key || "")}</div></div>`;
+    <label class="span2">Clé pré-partagée (PresharedKey, optionnelle)${hasPsk ? " (vide = inchangée, « aucune » = retirer)" : ""}
+      <input name="wg_psk" type="password" placeholder="${hasPsk ? "•••• enregistrée" : "seulement si le pair en donne une"}"></label>
+    <div class="span2 wg-pub-box" ${t.public_key ? "" : "hidden"}><span class="muted">Clé publique à déclarer chez le pair :</span><div class="wg-pub">${esc(t.public_key || "")}</div></div>
+    <div class="span2 wg-import-note muted" hidden></div>`;
 }
 
 function bindKeyGen(root) {
@@ -1117,6 +1122,33 @@ function bindKeyGen(root) {
     const box = root.querySelector(".wg-pub-box");
     box.hidden = false;
     box.querySelector(".wg-pub").textContent = pub;
+  };
+  // Import d'un .conf WireGuard : le fichier est lu ici, analysé côté Rust.
+  const file = root.querySelector(".wg-import-file");
+  root.querySelector(".wg-import").onclick = () => file.click();
+  file.onchange = async () => {
+    const note = root.querySelector(".wg-import-note");
+    note.hidden = false;
+    note.className = "span2 wg-import-note muted";
+    try {
+      const t = await invoke("wg_parse_conf", { text: await file.files[0].text() });
+      const set = (n, v) => (root.querySelector(`[name=${n}]`).value = v);
+      set("wg_address", t.address);
+      set("wg_keepalive", t.keepalive);
+      set("wg_endpoint", t.endpoint);
+      set("wg_peer", t.peer_public_key);
+      set("wg_allowed", t.allowed_ips);
+      if (t.private_key) set("wg_private", t.private_key);
+      if (t.preshared_key) set("wg_psk", t.preshared_key);
+      const on = root.closest("form")?.querySelector("[name=wg], [name=wg_enabled], [name=tunnel_enabled]");
+      if (on) on.checked = true;
+      note.textContent = `Réglages lus dans ${file.files[0].name}${t.preshared_key ? ", clé pré-partagée comprise" : ""} : vérifiez puis enregistrez.`;
+      note.classList.add("ok");
+    } catch (err) {
+      note.textContent = String(err);
+      note.classList.add("bad");
+    }
+    file.value = "";
   };
 }
 
@@ -1129,10 +1161,11 @@ function readTunnel(f, enabled) {
     allowed_ips: f.get("wg_allowed") || "",
     keepalive: Number(f.get("wg_keepalive") || 0),
     private_key: f.get("wg_private") || "",
+    preshared_key: f.get("wg_psk") || "",
   };
 }
 
-$("setup-wg-fields").innerHTML = tunnelFieldsHtml({ address: "", endpoint: "", peer_public_key: "", allowed_ips: "", keepalive: 25 }, false);
+$("setup-wg-fields").innerHTML = tunnelFieldsHtml({ address: "", endpoint: "", peer_public_key: "", allowed_ips: "", keepalive: 25 }, false, false);
 bindKeyGen($("setup-wg-fields"));
 $("setup-wg").onchange = (e) => ($("setup-wg-fields").hidden = !e.target.checked);
 
@@ -1175,7 +1208,7 @@ $("btn-lock-tunnel").onclick = async () => {
   modal("Réglages du tunnel", `<form>
       <p class="muted small-hint">Coffre local ouvert avec le mot de passe maître. La base n'est pas nécessaire.</p>
       <label class="check"><input type="checkbox" name="wg_enabled" ${t.tunnel.enabled ? "checked" : ""}> Tunnel WireGuard activé</label>
-      <div class="grid2">${tunnelFieldsHtml({ ...t.tunnel, public_key: t.public_key }, t.has_private_key)}</div>
+      <div class="grid2">${tunnelFieldsHtml({ ...t.tunnel, public_key: t.public_key }, t.has_private_key, t.has_preshared_key)}</div>
     </form>`, async (f) => {
     await invoke("save_local_tunnel", { password, tunnel: readTunnel(f, f.get("wg_enabled") === "on") });
     $("unlock-password").value = "";
