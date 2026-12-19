@@ -560,6 +560,7 @@ peer_public_key = "…"
 endpoint = "vpn.example.net:51820"
 allowed_ips = "10.66.0.0/24, 192.168.10.0/24"
 keepalive = 25
+mtu = 1280                  # 576 à 1420 ; 1280 passe sur presque tous les liens
 private_key = "…:…"         # chiffrée
 preshared_key = "…:…"       # chiffrée, seulement si le pair en utilise une
 
