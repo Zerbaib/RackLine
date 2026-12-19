@@ -2265,7 +2265,10 @@ async fn status_page_settings_hosts_probes() {
     assert!(matches!(app.mode, Mode::StatusPage { .. }));
     press(&mut app, &[k(KeyCode::Char('x')), k(KeyCode::Esc)]).await;
     assert!(matches!(app.mode, Mode::Normal));
-    let top = draw(&app);
+    // Terminal large : la barre du haut dépend du nom de la machine.
+    let mut t = Terminal::new(TestBackend::new(400, 40)).unwrap();
+    t.draw(|f| ui::draw(f, &app)).unwrap();
+    let top = screen(&t);
     assert!(
         top.contains("◉ statut : 1 public"),
         "{}",

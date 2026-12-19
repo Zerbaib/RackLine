@@ -8,7 +8,7 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
-## v1.7.20 (18/12/2026)
+## v1.7.21 (19/12/2026)
 
 ```diff
 +) cœur - page de statut : hôtes publiés (bannière SSH, à travers le tunnel s'il est activé) et sondes web https, http, tcp et ping, vérifiés en parallèle;
@@ -21,7 +21,7 @@ Chaque ligne suit le format `X) partie - description;` :
 +) tui - écran « Page de statut » (P) : réglages, hôtes publiés (p), sondes web (a, ↵, d) ; champs publics dans le formulaire d'hôte;
 +) gui - Réglages › Page de statut : réglages, hôtes publiés, sondes web ; champs publics dans le formulaire d'hôte ; pastille « statut » dans la barre du haut;
 +) doc - README : page de statut, service systemd, reverse proxy (Caddy, nginx), API JSON;
-~) version - 1.7.20;
+~) version - 1.7.21;
 ```
 
 ## v1.6.14 (18/12/2026)
