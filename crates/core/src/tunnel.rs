@@ -126,6 +126,8 @@ pub fn check(c: &TunnelConfig) -> Result<()> {
 pub struct Settings {
     private_key: StaticSecret,
     peer_public_key: PublicKey,
+    /// Clé pré-partagée (PresharedKey), si le pair en impose une.
+    preshared_key: Option<Zeroizing<[u8; 32]>>,
     /// Adresse du pair (résolue).
     pub endpoint: SocketAddr,
     /// Adresse locale dans le tunnel.
@@ -143,13 +145,26 @@ impl std::fmt::Debug for Settings {
             .field("address", &self.address)
             .field("allowed", &self.allowed)
             .field("keepalive", &self.keepalive)
+            .field("preshared_key", &self.preshared_key.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl Settings {
-    /// Construit les paramètres depuis la configuration locale.
-    pub async fn from_config(c: &TunnelConfig, private_key: &str) -> Result<Self> {
+    /// Construit les paramètres depuis la configuration locale, clés
+    /// déchiffrées (la clé pré-partagée est facultative).
+    pub async fn from_config(
+        c: &TunnelConfig,
+        private_key: &str,
+        preshared_key: Option<&str>,
+    ) -> Result<Self> {
+        let preshared_key = preshared_key
+            .map(|k| {
+                parse_key(k)
+                    .map(Zeroizing::new)
+                    .map_err(|_| Error::Config("clé pré-partagée invalide".into()))
+            })
+            .transpose()?;
         let endpoint = tokio::net::lookup_host(c.endpoint.trim())
             .await
             .ok()
@@ -158,6 +173,7 @@ impl Settings {
         Ok(Self {
             private_key: StaticSecret::from(parse_key(private_key)?),
             peer_public_key: PublicKey::from(parse_key(&c.peer_public_key)?),
+            preshared_key,
             endpoint,
             address: Net::parse(&c.address)?.addr,
             allowed: Net::parse_list(&c.allowed_ips)?,
@@ -244,7 +260,7 @@ impl Tunnel {
         let tunn = Tunn::new(
             settings.private_key,
             settings.peer_public_key,
-            None,
+            settings.preshared_key.as_deref().copied(),
             settings.keepalive,
             index,
             None,
