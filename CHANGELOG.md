@@ -8,6 +8,15 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.8.29 (19/12/2026)
+
+```diff
+~) tunnel - poignée de main dès le montage, sans attendre une première connexion;
+~) tunnel - le poste lui-même (127.0.0.0/8) reste toujours en direct, même avec AllowedIPs = 0.0.0.0/0;
+~) cœur - « Tester la connexion » dit pourquoi : pair muet (endpoint, clés publiques), pair qui répond sans poignée de main (clé pré-partagée), base hors AllowedIPs, base injoignable à travers le tunnel;
+~) version - 1.8.29;
+```
+
 ## v1.8.27 (19/12/2026)
 
 ```diff
