@@ -44,6 +44,7 @@ fn config(endpoint: &str, key: &str) -> TunnelConfig {
         endpoint: endpoint.into(),
         allowed_ips: "10.8.0.0/24, 192.168.10.0/24".into(),
         keepalive: 25,
+        mtu: crate::tunnel::DEFAULT_MTU,
         private_key: None,
         preshared_key: None,
     }
@@ -94,6 +95,19 @@ async fn reglages() {
             .unwrap()
             .keepalive,
         None
+    );
+    // MTU bornée à 576..=1420.
+    for (m, attendu) in [(9000, 1420), (0, 576), (1280, 1280)] {
+        c.mtu = m;
+        let s = Settings::from_config(&c, &privee, None).await.unwrap();
+        assert_eq!(s.mtu, attendu);
+    }
+    assert_eq!(
+        crate::config::Config::from_toml("[tunnel]\nenabled = true\n")
+            .unwrap()
+            .tunnel
+            .mtu,
+        DEFAULT_MTU
     );
     // Clé pré-partagée : jamais dans le Debug, refusée si mal formée.
     let (psk, _) = generate_keypair().unwrap();

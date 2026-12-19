@@ -37,10 +37,14 @@ use zeroize::Zeroizing;
 use crate::config::TunnelConfig;
 use crate::{Error, Result};
 
-/// MTU dans le tunnel (valeur par défaut de wg-quick).
-const MTU: usize = 1420;
+/// MTU par défaut dans le tunnel. Plus bas que les 1420 de wg-quick :
+/// la taille des segments TCP annoncée au pair en découle, et des
+/// datagrammes WireGuard trop gros se perdent sur les liens à MTU réduite
+/// (4G, PPPoE, tunnels imbriqués) : les petits échanges passent, les
+/// gros paquets (certificat TLS de MariaDB par exemple) restent bloqués.
+pub const DEFAULT_MTU: u16 = 1280;
 /// Taille des tampons UDP (paquet + en-têtes WireGuard).
-const UDP_BUF: usize = MTU + 128;
+const UDP_BUF: usize = 2048;
 /// Tampons TCP de chaque connexion dans la pile virtuelle.
 const TCP_BUF: usize = 256 * 1024;
 /// Délai maximal entre deux tours du pilote (minuteries WireGuard).
@@ -135,6 +139,8 @@ pub struct Settings {
     /// Réseaux joints par le tunnel.
     pub allowed: Vec<Net>,
     pub keepalive: Option<u16>,
+    /// MTU dans le tunnel.
+    pub mtu: u16,
 }
 
 impl std::fmt::Debug for Settings {
@@ -145,6 +151,7 @@ impl std::fmt::Debug for Settings {
             .field("address", &self.address)
             .field("allowed", &self.allowed)
             .field("keepalive", &self.keepalive)
+            .field("mtu", &self.mtu)
             .field("preshared_key", &self.preshared_key.is_some())
             .finish_non_exhaustive()
     }
@@ -178,6 +185,7 @@ impl Settings {
             address: Net::parse(&c.address)?.addr,
             allowed: Net::parse_list(&c.allowed_ips)?,
             keepalive: Some(c.keepalive).filter(|k| *k > 0),
+            mtu: c.mtu.clamp(576, 1420),
         })
     }
 
@@ -276,6 +284,7 @@ impl Tunnel {
             udp,
             settings.endpoint,
             settings.address,
+            settings.mtu,
             cmd.downgrade(),
             status.clone(),
         );
@@ -413,8 +422,8 @@ async fn bridge(
 }
 
 /// Interface réseau virtuelle : les paquets IP passent par des files.
-#[derive(Default)]
 struct VirtualDevice {
+    mtu: usize,
     /// Paquets reçus du tunnel, à donner à la pile.
     rx: VecDeque<Vec<u8>>,
     /// Paquets produits par la pile, à chiffrer.
@@ -458,7 +467,7 @@ impl Device for VirtualDevice {
     fn capabilities(&self) -> DeviceCapabilities {
         let mut c = DeviceCapabilities::default();
         c.medium = Medium::Ip;
-        c.max_transmission_unit = MTU;
+        c.max_transmission_unit = self.mtu;
         c
     }
 }
@@ -528,10 +537,15 @@ impl Driver {
         udp: UdpSocket,
         peer: SocketAddr,
         address: Ipv4Addr,
+        mtu: u16,
         cmd: mpsc::WeakUnboundedSender<Cmd>,
         status: Arc<Mutex<Status>>,
     ) -> Self {
-        let mut device = VirtualDevice::default();
+        let mut device = VirtualDevice {
+            mtu: usize::from(mtu),
+            rx: VecDeque::new(),
+            tx: VecDeque::new(),
+        };
         let mut config = IfaceConfig::new(HardwareAddress::Ip);
         // Graine et premier port aléatoires : après un redémarrage, les
         // nouvelles connexions ne retombent pas sur celles d'avant, que le

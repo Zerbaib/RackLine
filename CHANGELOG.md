@@ -8,6 +8,14 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.8.31 (19/12/2026)
+
+```diff
+~) tunnel - MTU de 1280 par défaut au lieu de 1420 : sur un lien à MTU réduite, les gros paquets (TLS de MariaDB) se perdaient et la base ne répondait pas (« pool timed out »);
++) tunnel - MTU réglable par « mtu » dans [tunnel] du fichier local (576 à 1420);
+~) version - 1.8.31;
+```
+
 ## v1.8.29 (19/12/2026)
 
 ```diff
