@@ -378,6 +378,12 @@ impl Workspace {
         self.config.set_wg_key_input(&self.keys.local, value)
     }
 
+    /// Applique des réglages du tunnel saisis (clés comprises), après
+    /// vérification. Le tunnel s'applique au prochain déverrouillage.
+    pub fn apply_tunnel(&mut self, input: &crate::config::TunnelInput) -> Result<()> {
+        self.config.apply_tunnel(&self.keys.local, input)
+    }
+
     /// Enregistre la configuration locale.
     pub fn save_config(&self) -> Result<()> {
         self.config.save(&self.config_path)
@@ -613,7 +619,10 @@ impl Workspace {
 async fn connect(config: &Config, local: &MasterKey) -> Result<(Result<Db>, Option<Tunnel>)> {
     let tunnel = if config.tunnel.enabled {
         let key = config.wg_private_key(local)?;
-        Some(Tunnel::start(Settings::from_config(&config.tunnel, &key).await?).await?)
+        let psk = config.wg_preshared_key(local)?;
+        let settings =
+            Settings::from_config(&config.tunnel, &key, psk.as_deref().map(String::as_str)).await?;
+        Some(Tunnel::start(settings).await?)
     } else {
         None
     };

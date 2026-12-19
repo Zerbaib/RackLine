@@ -237,9 +237,20 @@ async fn reglages() {
     r.endpoint = "vpn.example.net:51820".into();
     r.lock_after_minutes = 5;
     s.save_settings(r).await.unwrap();
-    let r = s.settings().await.unwrap();
-    assert!(r.tunnel_enabled && r.has_private_key);
+    let mut r = s.settings().await.unwrap();
+    assert!(r.tunnel_enabled && r.has_private_key && !r.has_preshared_key);
     assert_eq!(r.tunnel_address, "10.8.0.2/32");
+    // Clé pré-partagée : mal formée refusée, puis enregistrée chiffrée.
+    r.preshared_key = "courte".into();
+    assert!(matches!(
+        s.save_settings(r.clone()).await,
+        Err(Error::Config(_))
+    ));
+    let (psk, _) = rackline_core::tunnel::generate_keypair().unwrap();
+    r.preshared_key = psk.to_string();
+    s.save_settings(r.clone()).await.unwrap();
+    let r = s.settings().await.unwrap();
+    assert!(r.has_preshared_key && r.preshared_key.is_empty());
     assert!(r.private_key.is_empty());
     assert_eq!(r.public_key.len(), 44);
     let st = s.status().await;
@@ -783,6 +794,7 @@ async fn tunnel_sans_la_base() {
             allowed_ips: "10.66.0.9/32".into(),
             keepalive: 25,
             private_key: String::new(),
+            preshared_key: String::new(),
         }),
     };
     // Tunnel activé sans clé : refusé avant tout essai.
@@ -803,11 +815,16 @@ async fn tunnel_sans_la_base() {
     ));
     let t = s.local_tunnel("m").await.unwrap();
     assert!(t.tunnel.enabled && t.has_private_key && !t.public_key.is_empty());
+    assert!(!t.has_preshared_key);
     let mut input = t.tunnel;
     input.enabled = false;
+    let (psk, _) = rackline_core::tunnel::generate_keypair().unwrap();
+    input.preshared_key = psk.to_string();
     s.save_local_tunnel("m", input).await.unwrap();
     assert!(s.status().await.unlocked);
-    assert!(!Config::load(&s.config_path).unwrap().tunnel.enabled);
+    let c = Config::load(&s.config_path).unwrap();
+    assert!(!c.tunnel.enabled && c.tunnel.preshared_key.is_some());
+    assert!(s.local_tunnel("m").await.unwrap().has_preshared_key);
 }
 
 #[tokio::test]

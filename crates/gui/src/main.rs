@@ -252,6 +252,12 @@ fn wg_generate() -> R<(String, String)> {
     Ok((private.to_string(), public))
 }
 
+/// Réglages du tunnel lus dans un fichier WireGuard standard (`.conf`).
+#[tauri::command]
+fn wg_parse_conf(text: String) -> R<rackline_core::config::TunnelInput> {
+    rackline_core::config::TunnelInput::from_wg_conf(&text).map_err(e)
+}
+
 #[tauri::command]
 async fn local_tunnel(s: State<'_, GuiState>, password: String) -> R<api::LocalTunnel> {
     s.local_tunnel(&password).await.map_err(e)
@@ -420,6 +426,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             setup_test,
             wg_generate,
+            wg_parse_conf,
             local_tunnel,
             save_local_tunnel,
             link,
