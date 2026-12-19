@@ -188,6 +188,8 @@ fn fake(tag: &str) -> Fake {
     }
 }
 
+// Chemins systemd : Linux seulement (l’installation refuse ailleurs).
+#[cfg(unix)]
 #[test]
 fn systemd_unit() {
     let plan = Plan {
@@ -223,6 +225,8 @@ fn systemd_unit() {
     assert_eq!(service::home_from_passwd("a:x:1:1:::"), None);
 }
 
+// Chemins systemd : Linux seulement (l’installation refuse ailleurs).
+#[cfg(unix)]
 #[test]
 fn target_user_checks() {
     let mut f = fake("svc-user");
