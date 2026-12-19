@@ -362,7 +362,7 @@ Pour un bot (Discord…) qui gère les alertes : toutes les réponses sont en JS
 
 ```json
 {
-  "version": "1.7.20",
+  "version": "1.7.22",
   "titre": "Statut zerbaib.fr",
   "sous_titre": "Infrastructure et services",
   "genere_a": 1797634800,

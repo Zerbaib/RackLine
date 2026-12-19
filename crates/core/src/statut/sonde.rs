@@ -306,7 +306,8 @@ mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let p = l.local_addr().unwrap().port();
         drop(l);
-        let o = ssh("127.0.0.1", p, t).await;
+        // Windows réessaie le SYN pendant ~2 s avant de dire « refusé ».
+        let o = ssh("127.0.0.1", p, Duration::from_secs(10)).await;
         assert_eq!(o.reason.as_deref(), Some("connexion refusée"));
         let p = banner(b"SSH-2.0-x\r\n").await;
         let c = client();
@@ -377,7 +378,7 @@ mod tests {
         let o = http(&c, &slow, None, "", Duration::from_millis(200)).await;
         assert_eq!(o.reason.as_deref(), Some("délai dépassé"));
 
-        let o = http(&c, "http://127.0.0.1:1/", None, "", t).await;
+        let o = http(&c, "http://127.0.0.1:1/", None, "", Duration::from_secs(10)).await;
         assert_eq!(o.reason.as_deref(), Some("connexion impossible"));
         let o = http(&c, "http://[::zz]/", None, "", t).await;
         assert_eq!(o.reason.as_deref(), Some("réponse invalide"));
