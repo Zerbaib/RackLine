@@ -505,7 +505,18 @@ async fn settings_tunnel_and_lock() {
     );
     press(&mut app, &[ctrl('u')]).await;
     typ(&mut app, "générer").await;
-    press(&mut app, &[k(KeyCode::Tab), ctrl('u')]).await;
+    // Clé pré-partagée mal formée.
+    press(&mut app, &[k(KeyCode::Tab)]).await;
+    typ(&mut app, "courte").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(
+        matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("pré-partagée"))
+    );
+    let (psk, _) = rackline_core::tunnel::generate_keypair().unwrap();
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, &psk).await;
+    // Fichier .conf, puis délai de verrouillage invalide.
+    press(&mut app, &[k(KeyCode::Tab), k(KeyCode::Tab), ctrl('u')]).await;
     typ(&mut app, "z").await;
     press(&mut app, &[k(KeyCode::Enter)]).await;
     assert!(
@@ -517,21 +528,32 @@ async fn settings_tunnel_and_lock() {
     press(&mut app, &[k(KeyCode::Enter)]).await;
     assert!(matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains("invalide")));
     let (_, pair) = rackline_core::tunnel::generate_keypair().unwrap();
-    // Remonte au champ « Adresse » (7 → 1).
-    for _ in 0..6 {
+    // Remonte au champ « Adresse » (9 → 1).
+    for _ in 0..8 {
         press(&mut app, &[k(KeyCode::BackTab)]).await;
     }
     typ(&mut app, "10.66.0.2/32").await;
     press(&mut app, &[k(KeyCode::Tab)]).await;
-    typ(&mut app, &pair).await;
-    press(&mut app, &[k(KeyCode::Tab)]).await;
     typ(&mut app, "vpn.example.net:51820").await;
+    press(&mut app, &[k(KeyCode::Tab)]).await;
+    typ(&mut app, &pair).await;
     press(&mut app, &[k(KeyCode::Enter)]).await;
     assert!(matches!(app.mode, Mode::Normal), "{:?}", app.mode);
     let c = Config::load(&app.ws.config_path).unwrap();
     assert!(c.tunnel.enabled);
     assert_eq!(c.tunnel.endpoint, "vpn.example.net:51820");
+    assert_eq!(c.tunnel.peer_public_key, pair);
     assert_eq!(c.vault.lock_after_minutes, 5);
+    assert_eq!(
+        app.ws
+            .config
+            .wg_preshared_key(app.ws.local_key())
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        psk.as_str()
+    );
+    assert!(c.tunnel.preshared_key.is_some());
     let pk = app.ws.wg_public_key().unwrap();
     assert!(app.status.contains(&pk), "{}", app.status);
     // Le tunnel sera monté au prochain déverrouillage.
@@ -543,6 +565,76 @@ async fn settings_tunnel_and_lock() {
         "{screen}"
     );
     press(&mut app, &[k(KeyCode::Esc)]).await;
+}
+
+/// F3 : réglages du tunnel lus dans un fichier WireGuard standard.
+#[tokio::test]
+async fn settings_import_wg_conf() {
+    let Some(mut app) = app().await else { return };
+    let (privee, _) = rackline_core::tunnel::generate_keypair().unwrap();
+    let (_, pair) = rackline_core::tunnel::generate_keypair().unwrap();
+    let (psk, _) = rackline_core::tunnel::generate_keypair().unwrap();
+    let dir = testing::temp_dir("tui-wgconf");
+    std::fs::create_dir_all(&dir).unwrap();
+    let conf = dir.join("wg0.conf");
+    std::fs::write(
+        &conf,
+        format!(
+            "[Interface]\nPrivateKey = {}\nAddress = 10.66.0.7/32\n\n[Peer]\nPublicKey = {pair}\nPresharedKey = {}\nEndpoint = vpn.exemple.fr:51820\nAllowedIPs = 10.66.0.0/24\n",
+            privee.as_str(),
+            psk.as_str()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("vide.conf"), "[Interface]\n").unwrap();
+    press(&mut app, &[k(KeyCode::Char('S'))]).await;
+    // Sans chemin : le champ prend le focus.
+    press(&mut app, &[k(KeyCode::F(3))]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.focus == 8 && f.error.is_some()));
+    for (path, err) in [("absent.conf", "absent.conf"), ("vide.conf", "[Peer]")] {
+        press(&mut app, &[ctrl('u')]).await;
+        typ(&mut app, dir.join(path).to_str().unwrap()).await;
+        press(&mut app, &[k(KeyCode::F(3))]).await;
+        assert!(
+            matches!(&app.mode, Mode::Form(f) if f.error.as_deref().unwrap().contains(err)),
+            "{:?}",
+            app.mode
+        );
+    }
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, conf.to_str().unwrap()).await;
+    press(&mut app, &[k(KeyCode::F(3))]).await;
+    let s = draw(&app);
+    assert!(s.contains("clé pré-partagée comprise"), "{s}");
+    assert!(
+        s.contains("10.66.0.7/32") && !s.contains(psk.as_str()),
+        "{s}"
+    );
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(app.mode, Mode::Normal), "{:?}", app.mode);
+    let c = &app.ws.config;
+    assert!(c.tunnel.enabled);
+    assert_eq!(c.tunnel.endpoint, "vpn.exemple.fr:51820");
+    assert_eq!(c.tunnel.peer_public_key, pair);
+    assert_eq!(
+        c.wg_private_key(app.ws.local_key()).unwrap().as_str(),
+        privee.as_str()
+    );
+    assert_eq!(
+        c.wg_preshared_key(app.ws.local_key())
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        psk.as_str()
+    );
+    // `aucune` retire la clé pré-partagée.
+    press(&mut app, &[k(KeyCode::Char('S'))]).await;
+    for _ in 0..7 {
+        press(&mut app, &[k(KeyCode::Tab)]).await;
+    }
+    typ(&mut app, "aucune").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(app.ws.config.tunnel.preshared_key.is_none());
 }
 
 #[tokio::test]
@@ -602,7 +694,7 @@ async fn first_run_setup() {
         field(&parts.user),
         field(&name),
         field(&parts.password),
-        vec![ev(KeyCode::Tab); 7], // tunnel WireGuard laissé désactivé
+        vec![ev(KeyCode::Tab); 9], // tunnel WireGuard laissé désactivé
         field("m1"),
         field("m2"),
         vec![ev(KeyCode::Enter)], // mots de passe différents
@@ -2073,6 +2165,7 @@ async fn premier_lancement_avec_tunnel() {
     let name = testing::create_database().await.unwrap();
     let path = testing::temp_dir("tui-setup-wg").join("config.toml");
     let (_, peer) = rackline_core::tunnel::generate_keypair().unwrap();
+    let (psk, _) = rackline_core::tunnel::generate_keypair().unwrap();
     let mut t = terminal();
     let field = |v: &str| {
         let mut e = vec![Event::Key(ctrl('u'))];
@@ -2093,10 +2186,12 @@ async fn premier_lancement_avec_tunnel() {
         field("10.66.0.9/32"),
         field("x"),
         field("générer"),
+        field(&psk),
+        field(""),
         field("m1"),
         field("m1"),
         vec![ev(KeyCode::F(2))], // keepalive invalide
-        vec![ev(KeyCode::Up); 4],
+        vec![ev(KeyCode::Up); 6],
         vec![Event::Key(ctrl('u'))],
         text("25"),
         vec![ev(KeyCode::F(2))], // clé du pair invalide
@@ -2111,6 +2206,11 @@ async fn premier_lancement_avec_tunnel() {
     assert!(c.tunnel.enabled && c.tunnel.private_key.is_some());
     assert_eq!(c.tunnel.peer_public_key, peer);
     assert_eq!(c.tunnel.keepalive, 25);
+    let key = c.vault.local.as_ref().unwrap().unlock(b"m1").unwrap();
+    assert_eq!(
+        c.wg_preshared_key(&key).unwrap().unwrap().as_str(),
+        psk.as_str()
+    );
 }
 
 /// Écran de verrouillage : F2 ouvre les réglages du tunnel avec le seul

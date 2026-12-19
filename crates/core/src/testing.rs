@@ -464,6 +464,8 @@ pub struct WgPeer {
     pub client: crate::config::TunnelConfig,
     /// Clé privée du client, en base64.
     pub client_private_key: zeroize::Zeroizing<String>,
+    /// Clé pré-partagée commune au pair et au client, en base64.
+    pub preshared_key: zeroize::Zeroizing<String>,
 }
 
 /// Monte un pair WireGuard local (10.66.0.1) prêt à accepter le client
@@ -473,6 +475,8 @@ pub async fn wg_peer() -> WgPeer {
     use crate::tunnel::{Settings, Tunnel, generate_keypair};
     let (peer_priv, peer_pub) = generate_keypair().expect("clés");
     let (client_priv, client_pub) = generate_keypair().expect("clés");
+    // Comme beaucoup de serveurs, le pair impose une clé pré-partagée.
+    let (psk, _) = generate_keypair().expect("clés");
     let peer_conf = TunnelConfig {
         enabled: true,
         address: format!("{WG_PEER_IP}/24"),
@@ -482,8 +486,9 @@ pub async fn wg_peer() -> WgPeer {
         allowed_ips: "10.66.0.2/32".into(),
         keepalive: 0,
         private_key: None,
+        preshared_key: None,
     };
-    let settings = Settings::from_config(&peer_conf, &peer_priv)
+    let settings = Settings::from_config(&peer_conf, &peer_priv, Some(&psk))
         .await
         .expect("réglages du pair");
     let tunnel = Tunnel::start(settings).await.expect("pair WireGuard");
@@ -495,11 +500,13 @@ pub async fn wg_peer() -> WgPeer {
         allowed_ips: "10.66.0.0/24".into(),
         keepalive: 0,
         private_key: None,
+        preshared_key: None,
     };
     WgPeer {
         tunnel,
         client,
         client_private_key: client_priv,
+        preshared_key: psk,
     }
 }
 
@@ -515,6 +522,8 @@ pub fn route_db_through(path: &Path, master: &str, peer: &WgPeer) {
     c.tunnel = peer.client.clone();
     c.set_wg_private_key(&local, &peer.client_private_key)
         .expect("clé");
+    c.set_wg_psk_input(&local, &peer.preshared_key)
+        .expect("clé pré-partagée");
     c.database.host = WG_PEER_IP.to_string();
     c.database.port = 3306;
     c.save(path).expect("config");

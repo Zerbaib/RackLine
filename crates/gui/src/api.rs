@@ -154,6 +154,7 @@ pub struct SetupForm {
 pub struct LocalTunnel {
     pub tunnel: rackline_core::config::TunnelInput,
     pub has_private_key: bool,
+    pub has_preshared_key: bool,
     /// Clé publique à déclarer chez le pair.
     pub public_key: String,
 }
@@ -278,6 +279,11 @@ pub struct Settings {
     #[serde(default)]
     pub private_key: String,
     pub has_private_key: bool,
+    /// Vide = inchangée, `aucune` = retirée. Jamais renvoyée.
+    #[serde(default)]
+    pub preshared_key: String,
+    #[serde(default)]
+    pub has_preshared_key: bool,
     /// Clé publique de Rackline, à déclarer chez le pair (lecture seule).
     #[serde(default)]
     pub public_key: String,
@@ -406,6 +412,7 @@ impl GuiState {
         Ok(LocalTunnel {
             tunnel: config.tunnel_input(),
             has_private_key: config.tunnel.private_key.is_some(),
+            has_preshared_key: config.tunnel.preshared_key.is_some(),
             public_key: config.wg_public_key(&key).unwrap_or_default(),
         })
     }
@@ -1159,6 +1166,8 @@ impl GuiState {
                 keepalive: c.tunnel.keepalive,
                 private_key: String::new(),
                 has_private_key: c.tunnel.private_key.is_some(),
+                preshared_key: String::new(),
+                has_preshared_key: c.tunnel.preshared_key.is_some(),
                 public_key: ws.wg_public_key().unwrap_or_default(),
                 lock_after_minutes: c.vault.lock_after_minutes,
             })
@@ -1168,25 +1177,17 @@ impl GuiState {
 
     pub async fn save_settings(&self, s: Settings) -> Result<()> {
         self.with_ws(async |ws| {
-            if !s.private_key.trim().is_empty() {
-                ws.set_wg_private_key(&s.private_key)?;
-            }
-            let c = &mut ws.config;
-            c.tunnel.enabled = s.tunnel_enabled;
-            c.tunnel.address = s.tunnel_address.trim().into();
-            c.tunnel.peer_public_key = s.peer_public_key.trim().into();
-            c.tunnel.endpoint = s.endpoint.trim().into();
-            c.tunnel.allowed_ips = s.allowed_ips.trim().into();
-            c.tunnel.keepalive = s.keepalive;
-            c.vault.lock_after_minutes = s.lock_after_minutes;
-            if c.tunnel.enabled && c.tunnel.private_key.is_none() {
-                return Err(Error::Invalid(
-                    "tunnel activé sans clé privée WireGuard".into(),
-                ));
-            }
-            if c.tunnel.enabled {
-                rackline_core::tunnel::check(&c.tunnel)?;
-            }
+            ws.apply_tunnel(&rackline_core::config::TunnelInput {
+                enabled: s.tunnel_enabled,
+                address: s.tunnel_address.clone(),
+                peer_public_key: s.peer_public_key.clone(),
+                endpoint: s.endpoint.clone(),
+                allowed_ips: s.allowed_ips.clone(),
+                keepalive: s.keepalive,
+                private_key: s.private_key.clone(),
+                preshared_key: s.preshared_key.clone(),
+            })?;
+            ws.config.vault.lock_after_minutes = s.lock_after_minutes;
             ws.save_config()
         })
         .await

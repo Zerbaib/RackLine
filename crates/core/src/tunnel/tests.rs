@@ -45,6 +45,7 @@ fn config(endpoint: &str, key: &str) -> TunnelConfig {
         allowed_ips: "10.8.0.0/24, 192.168.10.0/24".into(),
         keepalive: 25,
         private_key: None,
+        preshared_key: None,
     }
 }
 
@@ -73,7 +74,7 @@ fn verification() {
 #[tokio::test]
 async fn reglages() {
     let (privee, publique) = generate_keypair().unwrap();
-    let s = Settings::from_config(&config("127.0.0.1:51820", &publique), &privee)
+    let s = Settings::from_config(&config("127.0.0.1:51820", &publique), &privee, None)
         .await
         .unwrap();
     assert_eq!(s.endpoint.port(), 51820);
@@ -88,9 +89,23 @@ async fn reglages() {
     let mut c = config("127.0.0.1:51820", &publique);
     c.keepalive = 0;
     assert_eq!(
-        Settings::from_config(&c, &privee).await.unwrap().keepalive,
+        Settings::from_config(&c, &privee, None)
+            .await
+            .unwrap()
+            .keepalive,
         None
     );
+    // Clé pré-partagée : jamais dans le Debug, refusée si mal formée.
+    let (psk, _) = generate_keypair().unwrap();
+    let s = Settings::from_config(&c, &privee, Some(&psk))
+        .await
+        .unwrap();
+    let dbg = format!("{s:?}");
+    assert!(dbg.contains("preshared_key: true") && !dbg.contains(psk.as_str()));
+    assert!(matches!(
+        Settings::from_config(&c, &privee, Some("courte")).await,
+        Err(Error::Config(m)) if m.contains("pré-partagée")
+    ));
     for c in [
         config("pas-un-endpoint", &publique),
         config("127.0.0.1:51820", "clé"),
@@ -103,19 +118,26 @@ async fn reglages() {
             ..config("127.0.0.1:51820", &publique)
         },
     ] {
-        assert!(Settings::from_config(&c, &privee).await.is_err(), "{c:?}");
+        assert!(
+            Settings::from_config(&c, &privee, None).await.is_err(),
+            "{c:?}"
+        );
     }
     assert!(
-        Settings::from_config(&config("127.0.0.1:1", &publique), "x")
+        Settings::from_config(&config("127.0.0.1:1", &publique), "x", None)
             .await
             .is_err()
     );
 }
 
 async fn client(peer: &crate::testing::WgPeer) -> Tunnel {
-    let s = Settings::from_config(&peer.client, &peer.client_private_key)
-        .await
-        .unwrap();
+    let s = Settings::from_config(
+        &peer.client,
+        &peer.client_private_key,
+        Some(&peer.preshared_key),
+    )
+    .await
+    .unwrap();
     Tunnel::start(s).await.unwrap()
 }
 
@@ -273,4 +295,28 @@ async fn nouveau_client_apres_redemarrage() {
     let mut s2 = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     s2.write_all(b"b").await.unwrap();
     assert_eq!(read_exact(&mut s2, 1).await, b"b");
+}
+
+/// Sans la bonne clé pré-partagée, la poignée de main n'aboutit pas.
+#[tokio::test]
+async fn cle_pre_partagee_differente() {
+    let peer = wg_peer().await;
+    peer.tunnel.listen(7, echo_server().await);
+    for psk in [None, Some(generate_keypair().unwrap().0)] {
+        let s = Settings::from_config(
+            &peer.client,
+            &peer.client_private_key,
+            psk.as_deref().map(String::as_str),
+        )
+        .await
+        .unwrap();
+        let t = Tunnel::start(s).await.unwrap();
+        let port = t.forward(SocketAddr::from((WG_PEER_IP, 7))).await.unwrap();
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let _ = s.write_all(b"bonjour").await;
+        let mut b = [0u8; 7];
+        let lu = tokio::time::timeout(Duration::from_secs(2), s.read_exact(&mut b)).await;
+        assert!(!matches!(lu, Ok(Ok(_))), "écho reçu sans la bonne clé");
+        assert!(!t.status().up());
+    }
 }

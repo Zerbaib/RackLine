@@ -71,6 +71,10 @@ pub struct TunnelConfig {
     /// Clé privée WireGuard chiffrée avec la clé maître locale.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub private_key: Option<Sealed>,
+    /// Clé pré-partagée (PresharedKey du pair) chiffrée avec la clé
+    /// maître locale ; absente si le pair n'en utilise pas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preshared_key: Option<Sealed>,
 }
 
 impl Default for TunnelConfig {
@@ -83,6 +87,7 @@ impl Default for TunnelConfig {
             allowed_ips: "0.0.0.0/0".into(),
             keepalive: 25,
             private_key: None,
+            preshared_key: None,
         }
     }
 }
@@ -113,6 +118,10 @@ impl Default for VaultConfig {
 const AAD_DB_PASSWORD: &[u8] = b"config:database.password";
 /// AAD de la clé privée WireGuard dans le fichier local.
 const AAD_WG_KEY: &[u8] = b"config:tunnel.private_key";
+/// AAD de la clé pré-partagée WireGuard dans le fichier local.
+const AAD_WG_PSK: &[u8] = b"config:tunnel.preshared_key";
+/// Valeur saisie qui retire la clé pré-partagée enregistrée.
+pub const PSK_REMOVE: &str = "aucune";
 
 impl Config {
     /// Chemin du fichier de configuration.
@@ -157,7 +166,8 @@ impl Config {
 
 /// Réglages du tunnel tels que saisis (premier lancement, écran de
 /// verrouillage, réglages). La clé privée vide laisse l'actuelle ;
-/// `générer` en crée une nouvelle.
+/// `générer` en crée une nouvelle. De même, la clé pré-partagée vide
+/// laisse l'actuelle et `aucune` la retire.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TunnelInput {
     pub enabled: bool,
@@ -168,6 +178,88 @@ pub struct TunnelInput {
     pub keepalive: u16,
     #[serde(default)]
     pub private_key: String,
+    #[serde(default)]
+    pub preshared_key: String,
+}
+
+impl TunnelInput {
+    /// Lit un fichier de configuration WireGuard standard (`wg0.conf`,
+    /// sections `[Interface]` et `[Peer]`) : de quoi remplir les réglages
+    /// d'un coup. Seul le premier pair compte ; les adresses et réseaux
+    /// IPv6 sont ignorés (le tunnel intégré ne gère que l'IPv4). Le
+    /// résultat est activé et n'est pas encore vérifié.
+    pub fn from_wg_conf(text: &str) -> Result<Self> {
+        #[derive(PartialEq)]
+        enum Section {
+            None,
+            Interface,
+            Peer,
+            Other,
+        }
+        let mut section = Section::None;
+        let mut peers = 0;
+        let mut out = TunnelInput {
+            enabled: true,
+            keepalive: 25,
+            ..Default::default()
+        };
+        let ipv4 = |list: &str| {
+            list.split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && !v.contains(':'))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        for line in text.lines() {
+            let line = line.split(['#', ';']).next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') {
+                section = match line.to_ascii_lowercase().as_str() {
+                    "[interface]" => Section::Interface,
+                    "[peer]" => {
+                        peers += 1;
+                        Section::Peer
+                    }
+                    _ => Section::Other,
+                };
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            // Les clés base64 finissent par « = » : seul le premier sépare.
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_owned());
+            match (&section, k.as_str()) {
+                (Section::Interface, "privatekey") => out.private_key = v,
+                (Section::Interface, "address") => {
+                    out.address = ipv4(&v).split(',').next().unwrap_or("").trim().into()
+                }
+                (Section::Peer, _) if peers > 1 => {}
+                (Section::Peer, "publickey") => out.peer_public_key = v,
+                (Section::Peer, "presharedkey") => out.preshared_key = v,
+                (Section::Peer, "endpoint") => out.endpoint = v,
+                (Section::Peer, "allowedips") => out.allowed_ips = ipv4(&v),
+                (Section::Peer, "persistentkeepalive") => {
+                    out.keepalive = if v.eq_ignore_ascii_case("off") {
+                        0
+                    } else {
+                        v.parse().map_err(|_| {
+                            Error::Config(format!("PersistentKeepalive invalide : « {v} »"))
+                        })?
+                    }
+                }
+                _ => {}
+            }
+        }
+        if peers == 0 || out.peer_public_key.is_empty() {
+            return Err(Error::Config(
+                "fichier WireGuard sans section [Peer] ni PublicKey".into(),
+            ));
+        }
+        Ok(out)
+    }
 }
 
 impl Config {
@@ -182,7 +274,7 @@ impl Config {
         Ok((config, key))
     }
 
-    /// Réglages actuels du tunnel (sans la clé privée).
+    /// Réglages actuels du tunnel (sans les clés secrètes).
     pub fn tunnel_input(&self) -> TunnelInput {
         let t = &self.tunnel;
         TunnelInput {
@@ -193,6 +285,7 @@ impl Config {
             allowed_ips: t.allowed_ips.clone(),
             keepalive: t.keepalive,
             private_key: String::new(),
+            preshared_key: String::new(),
         }
     }
 
@@ -200,6 +293,9 @@ impl Config {
     pub fn apply_tunnel(&mut self, key: &MasterKey, input: &TunnelInput) -> Result<()> {
         if !input.private_key.trim().is_empty() {
             self.set_wg_key_input(key, &input.private_key)?;
+        }
+        if !input.preshared_key.trim().is_empty() {
+            self.set_wg_psk_input(key, &input.preshared_key)?;
         }
         let t = &mut self.tunnel;
         t.enabled = input.enabled;
@@ -229,6 +325,28 @@ impl Config {
             zeroize::Zeroizing::new(value.to_owned())
         };
         self.set_wg_private_key(key, &private)
+    }
+
+    /// Clé pré-partagée saisie (base64) ou `aucune` pour la retirer.
+    pub fn set_wg_psk_input(&mut self, key: &MasterKey, value: &str) -> Result<()> {
+        let value = value.trim();
+        if value == PSK_REMOVE {
+            self.tunnel.preshared_key = None;
+            return Ok(());
+        }
+        crate::tunnel::parse_key(value)
+            .map_err(|_| Error::Config("clé pré-partagée invalide (32 octets en base64)".into()))?;
+        self.tunnel.preshared_key = Some(key.seal_str(value, AAD_WG_PSK)?);
+        Ok(())
+    }
+
+    /// Clé pré-partagée en clair (base64), si le pair en utilise une.
+    pub fn wg_preshared_key(&self, key: &MasterKey) -> Result<Option<zeroize::Zeroizing<String>>> {
+        self.tunnel
+            .preshared_key
+            .as_ref()
+            .map(|s| key.open_str(s, AAD_WG_PSK))
+            .transpose()
     }
 
     /// Clé publique WireGuard de ce poste, à déclarer chez le pair.
@@ -343,6 +461,7 @@ mod tests {
             allowed_ips: "10.66.0.1/32".into(),
             keepalive: 25,
             private_key: String::new(),
+            preshared_key: String::new(),
         };
         // Activé sans clé privée : refusé.
         assert!(matches!(
@@ -373,6 +492,111 @@ mod tests {
         input.enabled = false;
         c.apply_tunnel(&key, &input).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Clé pré-partagée : chiffrée, gardée si vide, retirée par `aucune`.
+    #[test]
+    fn cle_pre_partagee() {
+        let mut c = Config::default();
+        let key = c
+            .unlock_local_with(b"maitre", KdfParams::insecure_for_tests())
+            .unwrap();
+        assert!(c.wg_preshared_key(&key).unwrap().is_none());
+        let (psk, _) = crate::tunnel::generate_keypair().unwrap();
+        let mut input = c.tunnel_input();
+        input.preshared_key = format!(" {} ", psk.as_str());
+        c.apply_tunnel(&key, &input).unwrap();
+        assert_eq!(
+            c.wg_preshared_key(&key).unwrap().unwrap().as_str(),
+            psk.as_str()
+        );
+        // Jamais en clair sur disque ni dans les réglages relus.
+        let text = toml::to_string(&c).unwrap();
+        assert!(text.contains("preshared_key") && !text.contains(psk.as_str()));
+        assert!(c.tunnel_input().preshared_key.is_empty());
+        // Vide : gardée.
+        input.preshared_key.clear();
+        c.apply_tunnel(&key, &input).unwrap();
+        assert!(c.tunnel.preshared_key.is_some());
+        // Mal formée : refusée, l'ancienne reste.
+        input.preshared_key = "pas-une-cle".into();
+        assert!(matches!(
+            c.apply_tunnel(&key, &input),
+            Err(Error::Config(m)) if m.contains("pré-partagée")
+        ));
+        assert!(c.tunnel.preshared_key.is_some());
+        // `aucune` : retirée.
+        input.preshared_key = PSK_REMOVE.into();
+        c.apply_tunnel(&key, &input).unwrap();
+        assert!(c.wg_preshared_key(&key).unwrap().is_none());
+        // Une autre clé maître ne l'ouvre pas.
+        c.set_wg_psk_input(&key, &psk).unwrap();
+        let mut autre = Config::default();
+        let k2 = autre
+            .unlock_local_with(b"autre", KdfParams::insecure_for_tests())
+            .unwrap();
+        assert!(c.wg_preshared_key(&k2).is_err());
+    }
+
+    /// Import d'un fichier WireGuard standard.
+    #[test]
+    fn import_wg_conf() {
+        let (privee, _) = crate::tunnel::generate_keypair().unwrap();
+        let (_, pair) = crate::tunnel::generate_keypair().unwrap();
+        let (psk, _) = crate::tunnel::generate_keypair().unwrap();
+        let conf = format!(
+            "# donné par un ami\n\
+             [Interface]\n\
+             PrivateKey = {}\n\
+             Address = 10.66.0.3/32, fd00::3/128\n\
+             DNS = 1.1.1.1\n\
+             \n\
+             [Peer]\n\
+             PublicKey={pair}\n\
+             PresharedKey = {}   ; commentaire\n\
+             Endpoint = vpn.exemple.fr:51820\n\
+             AllowedIPs = 10.66.0.0/24, ::/0 , 192.168.1.0/24\n\
+             PersistentKeepalive = 15\n\
+             \n\
+             [Peer]\n\
+             PublicKey = ignoree\n",
+            privee.as_str(),
+            psk.as_str()
+        );
+        let t = TunnelInput::from_wg_conf(&conf).unwrap();
+        assert!(t.enabled);
+        assert_eq!(t.private_key, privee.as_str());
+        assert_eq!(t.address, "10.66.0.3/32");
+        assert_eq!(t.peer_public_key, pair);
+        assert_eq!(t.preshared_key, psk.as_str());
+        assert_eq!(t.endpoint, "vpn.exemple.fr:51820");
+        assert_eq!(t.allowed_ips, "10.66.0.0/24, 192.168.1.0/24");
+        assert_eq!(t.keepalive, 15);
+        // Les réglages importés s'appliquent tels quels.
+        let mut c = Config::default();
+        let key = c
+            .unlock_local_with(b"m", KdfParams::insecure_for_tests())
+            .unwrap();
+        c.apply_tunnel(&key, &t).unwrap();
+        assert!(c.tunnel.preshared_key.is_some() && c.tunnel.enabled);
+
+        // Sans PresharedKey ni keepalive ; keepalive « off ».
+        let t = TunnelInput::from_wg_conf(&format!("[Peer]\nPublicKey = {pair}\n")).unwrap();
+        assert!(t.preshared_key.is_empty() && t.private_key.is_empty());
+        assert_eq!(t.keepalive, 25);
+        let t = TunnelInput::from_wg_conf(&format!(
+            "[Peer]\nPublicKey = {pair}\nPersistentKeepalive = off\n[Autre]\nx = y\nligne sans egal\n"
+        ))
+        .unwrap();
+        assert_eq!(t.keepalive, 0);
+        for bad in [
+            "".to_owned(),
+            "[Interface]\nPrivateKey = x\n".into(),
+            "[Peer]\nEndpoint = a:1\n".into(),
+            format!("[Peer]\nPublicKey = {pair}\nPersistentKeepalive = beaucoup\n"),
+        ] {
+            assert!(TunnelInput::from_wg_conf(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
