@@ -8,7 +8,7 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
-## v1.7.27 (19/12/2026)
+## v1.8.27 (19/12/2026)
 
 ```diff
 +) cœur - tunnel WireGuard : clé pré-partagée (PresharedKey) optionnelle, chiffrée dans le fichier local et transmise au pair ; vide = gardée, « aucune » = retirée;
@@ -18,6 +18,7 @@ Chaque ligne suit le format `X) partie - description;` :
 ~) tui - les réglages (S) reprennent les champs du tunnel du premier lancement, dans le même ordre;
 ~) tunnel - sans la clé pré-partagée exigée par le pair, aucune poignée de main n'aboutissait (« pool timed out »);
 +) doc - README : clé pré-partagée et import d'un .conf;
+~) version - 1.8.27;
 ```
 
 ## v1.7.23 (19/12/2026)
