@@ -24,6 +24,9 @@ fn host_form(name: &str, category_id: Option<Id>) -> HostForm {
         credential_id: None,
         ssh_key_id: None,
         notes: String::new(),
+        public: None,
+        public_name: String::new(),
+        public_group: String::new(),
     }
 }
 
@@ -805,4 +808,79 @@ async fn tunnel_sans_la_base() {
     s.save_local_tunnel("m", input).await.unwrap();
     assert!(s.status().await.unlocked);
     assert!(!Config::load(&s.config_path).unwrap().tunnel.enabled);
+}
+
+#[tokio::test]
+async fn page_de_statut() {
+    use rackline_core::statut::{NewProbe, ProbeKind, Settings};
+    let Some(s) = state().await else { return };
+    let mut f = host_form("pve1", None);
+    f.public = Some(true);
+    f.public_group = "Infrastructure".into();
+    let h = s.save_host(f).await.unwrap();
+    let d = s.host_detail(h.id).await.unwrap();
+    let p = d.public.unwrap();
+    assert_eq!(p.public_name, "pve1", "nom vide : nom de l'hôte");
+    assert_eq!(p.public_group, "Infrastructure");
+    assert_eq!(s.status().await.public_hosts, 1);
+    // Champ absent : publication inchangée ; false : retirée.
+    let mut f = host_form("pve1", None);
+    f.id = Some(h.id);
+    s.save_host(f.clone()).await.unwrap();
+    assert_eq!(s.status().await.public_hosts, 1);
+    f.public = Some(false);
+    s.save_host(f).await.unwrap();
+    assert!(s.host_detail(h.id).await.unwrap().public.is_none());
+    s.save_host(host_form("acme-db1", None)).await.unwrap();
+
+    let v = s.status_page().await.unwrap();
+    assert_eq!(v.settings, Settings::default());
+    assert_eq!(v.hosts.len(), 2);
+    assert_eq!(v.hosts[0].name, "acme-db1");
+    assert!(!v.hosts[1].public);
+    assert_eq!(v.hosts[1].public_name, "pve1");
+
+    let mut hosts = v.hosts.clone();
+    hosts[1].public = true;
+    hosts[1].public_name = "Proxmox 1".into();
+    let settings = Settings {
+        title: "Statut zerbaib.fr".into(),
+        ..Settings::default()
+    };
+    s.save_status_page(settings.clone(), hosts.clone())
+        .await
+        .unwrap();
+    let v = s.status_page().await.unwrap();
+    assert_eq!(v.settings.title, "Statut zerbaib.fr");
+    assert!(v.hosts[1].public && !v.hosts[0].public);
+    assert_eq!(v.hosts[1].public_name, "Proxmox 1");
+    let bad = Settings {
+        interval_s: 1,
+        ..settings
+    };
+    assert!(s.save_status_page(bad, hosts).await.is_err());
+
+    let probe = NewProbe {
+        name: "zerbaib.fr".into(),
+        public_group: "Sites web".into(),
+        kind: ProbeKind::Https,
+        target: "https://zerbaib.fr".into(),
+        ..Default::default()
+    };
+    let p = s.save_probe(None, probe.clone()).await.unwrap();
+    let mut upd = probe.clone();
+    upd.keyword = "RackLine".into();
+    assert_eq!(
+        s.save_probe(Some(p.id), upd).await.unwrap().keyword,
+        "RackLine"
+    );
+    assert_eq!(s.status_page().await.unwrap().probes.len(), 1);
+    // Le type arrive de la page en minuscules.
+    let json: NewProbe = serde_json::from_str(
+        r#"{"name":"SMTP","public_group":"","kind":"tcp","target":"mail.zerbaib.fr:587","expect_code":null,"keyword":"","timeout_s":5}"#,
+    )
+    .unwrap();
+    assert_eq!(json.kind, ProbeKind::Tcp);
+    s.delete_probe(p.id).await.unwrap();
+    assert!(s.delete_probe(p.id).await.is_err());
 }

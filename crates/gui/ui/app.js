@@ -103,6 +103,8 @@ async function refreshStatus() {
   if (!state.link || state.link.link.state === "online") $("db-text").textContent = `MariaDB ${s.database}`;
   $("sb-tunnel").textContent = `tunnel : ${s.tunnel_up ? "actif" : s.tunnel_enabled ? "activé" : "direct"}`;
   $("sb-hosts").textContent = `${s.hosts} hôte${s.hosts > 1 ? "s" : ""}`;
+  $("statut-pill").hidden = !s.unlocked || !s.public_hosts;
+  $("statut-text").textContent = `statut : ${s.public_hosts} public${s.public_hosts > 1 ? "s" : ""}`;
   return s;
 }
 
@@ -729,6 +731,7 @@ const num = (v) => (v === "" || v === null ? null : Number(v));
 
 async function hostForm(existing) {
   const vault = await call("vault");
+  const pub = existing ? (await call("host_detail", { id: existing.id })).public : null;
   const h = existing || {
     name: "", address: "", port: 22, kind: "linux", notes: "",
     category_id: state.selected?.type === "cat" ? state.selected.id : findHost(state.selected?.id)?.category_id ?? null,
@@ -746,11 +749,15 @@ async function hostForm(existing) {
       <label>Identifiant<select name="credential_id">${options(creds, h.credential_id)}</select></label>
       <label>Clé SSH<select name="ssh_key_id">${options(keys, h.ssh_key_id)}</select></label>
       <label class="span2">Notes<textarea name="notes" rows="3">${esc(h.notes)}</textarea></label>
+      <label class="check span2"><input type="checkbox" name="public" ${pub ? "checked" : ""}> Page publique (page de statut)</label>
+      <label>Nom public<input name="public_name" value="${esc(pub?.public_name ?? h.name)}"></label>
+      <label>Groupe public<input name="public_group" value="${esc(pub?.public_group ?? "")}" placeholder="Infrastructure"></label>
     </form>`, async (f) => {
     const saved = await call("save_host", { form: {
       id: existing?.id ?? null, name: f.get("name"), address: f.get("address"), port: Number(f.get("port")),
       kind: f.get("kind"), category_id: num(f.get("category_id")), credential_id: num(f.get("credential_id")),
       ssh_key_id: num(f.get("ssh_key_id")), notes: f.get("notes"),
+      public: f.get("public") === "on", public_name: f.get("public_name"), public_group: f.get("public_group"),
     } });
     state.selected = { type: "host", id: saved.id };
     await reload();
@@ -949,9 +956,105 @@ async function vaultModal() {
   document.querySelectorAll("[data-key]").forEach((b) => (b.onclick = async () => { await call("delete_key", { id: Number(b.dataset.key) }); vaultModal(); }));
 }
 
+// Onglets des réglages : général (tunnel, verrouillage) et page de statut.
+function settingsTabs(active) {
+  return `<div class="tabs-line"><button class="tab-link ${active === "general" ? "on" : ""}" id="st-general">Général</button><button class="tab-link ${active === "statut" ? "on" : ""}" id="st-statut">Page de statut</button></div>`;
+}
+
+function bindSettingsTabs() {
+  $("st-general").onclick = (e) => { e.preventDefault(); settingsModal(); };
+  $("st-statut").onclick = (e) => { e.preventDefault(); statusModal(); };
+}
+
+const PROBE_KINDS = ["https", "http", "tcp", "ping"];
+
+/** Réglages de la page de statut publique (rl status --serve). */
+async function statusModal() {
+  const v = await call("status_page");
+  const s = v.settings;
+  const intervals = [10, 30, 60, 120, 300, 600].map((x) => ({ id: x, label: `${x} s` }));
+  const history = [30, 60, 90, 180, 365].map((x) => ({ id: x, label: `${x} jours` }));
+  const incidents = [0, 5, 10, 20, 50].map((x) => ({ id: x, label: x ? `${x} derniers` : "aucun" }));
+  const withValue = (list, val, fmt) => (list.some((o) => o.id === val) ? list : list.concat({ id: val, label: fmt(val) }));
+  modal("Réglages", `
+    ${settingsTabs("statut")}
+    <form class="status-cols">
+      <div>
+        <label>Titre<input name="title" value="${esc(s.title)}"></label>
+        <label>Sous-titre<input name="subtitle" value="${esc(s.subtitle)}"></label>
+        <div class="grid2">
+          <label>Relevé toutes les<select name="interval">${options(withValue(intervals, s.interval_s, (x) => `${x} s`), s.interval_s)}</select></label>
+          <label>Historique<select name="history">${options(withValue(history, s.history_days, (x) => `${x} jours`), s.history_days)}</select></label>
+          <label>Incidents affichés<select name="incidents">${options(withValue(incidents, s.incidents, (x) => `${x} derniers`), s.incidents)}</select></label>
+          <label class="check"><input type="checkbox" name="latency" ${s.show_latency ? "checked" : ""}> Latence affichée</label>
+        </div>
+        <p class="note">Le service <b>rl status --serve</b> relit ces réglages dans la base sans redémarrer. Les adresses IP et noms internes ne sont jamais publiés : seuls le nom public et le groupe public le sont.</p>
+      </div>
+      <div>
+        <div class="section-title"><b>Hôtes publics</b><span class="muted">${v.hosts.filter((h) => h.public).length} sur ${v.hosts.length}</span></div>
+        <div class="list status-hosts">${v.hosts.map((h, i) => `
+          <div class="row">
+            <input type="checkbox" data-pub="${i}" ${h.public ? "checked" : ""} title="Publier">
+            <span class="host-name">${esc(h.name)}</span>
+            <input data-pname="${i}" value="${esc(h.public_name)}" placeholder="Nom public">
+            <input data-pgroup="${i}" value="${esc(h.public_group)}" placeholder="Groupe public">
+          </div>`).join("") || '<div class="muted">Aucun hôte</div>'}</div>
+        <div class="section-title"><b>Sondes web</b><button class="ghost" id="p-add">+ Ajouter</button></div>
+        <div class="list">${v.probes.map((p) => `
+          <div class="row"><span class="dot ok"></span><span class="grow">${esc(p.name)} <span class="muted">— ${esc(p.target)}${p.expect_code ? ` · attend ${p.expect_code}` : ""}${p.keyword ? ` · « ${esc(p.keyword)} »` : ""}</span></span>
+          <span class="muted">${esc(p.public_group || "Services")}</span>
+          <button class="ghost" data-pedit="${p.id}">Modifier</button><button class="ghost danger-text" data-pdel="${p.id}">Supprimer</button></div>`).join("") || '<div class="muted">Aucune sonde</div>'}</div>
+      </div>
+    </form>`, async (f) => {
+    const hosts = v.hosts.map((h, i) => ({
+      id: h.id, name: h.name,
+      public: document.querySelector(`[data-pub="${i}"]`).checked,
+      public_name: document.querySelector(`[data-pname="${i}"]`).value.trim() || h.name,
+      public_group: document.querySelector(`[data-pgroup="${i}"]`).value,
+    }));
+    await call("save_status_page", { settings: {
+      title: f.get("title"), subtitle: f.get("subtitle"), interval_s: Number(f.get("interval")),
+      history_days: Number(f.get("history")), incidents: Number(f.get("incidents")), show_latency: f.get("latency") === "on",
+    }, hosts });
+    await refreshStatus();
+    message("Page de statut enregistrée.");
+  });
+  $("modal-card").classList.add("xwide");
+  bindSettingsTabs();
+  $("p-add").onclick = (e) => { e.preventDefault(); probeModal(null); };
+  document.querySelectorAll("[data-pedit]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); probeModal(v.probes.find((p) => p.id === Number(b.dataset.pedit))); }));
+  document.querySelectorAll("[data-pdel]").forEach((b) => (b.onclick = (e) => {
+    e.preventDefault();
+    const p = v.probes.find((x) => x.id === Number(b.dataset.pdel));
+    confirmBox(`Supprimer la sonde ${p.name} et son historique ?`, async () => { await call("delete_probe", { id: p.id }); statusModal(); });
+  }));
+}
+
+/** Sonde web : https, http, tcp (hôte:port) ou ping. */
+function probeModal(p) {
+  modal(p ? `Sonde ${p.name}` : "Nouvelle sonde web", `
+    <form class="grid2">
+      <label>Nom public<input name="name" value="${esc(p?.name ?? "")}" placeholder="zerbaib.fr"></label>
+      <label>Groupe public<input name="group" value="${esc(p?.public_group ?? "Sites web")}"></label>
+      <label>Type<select name="kind">${PROBE_KINDS.map((k) => `<option ${k === (p?.kind ?? "https") ? "selected" : ""}>${k}</option>`).join("")}</select></label>
+      <label>Délai max (s)<input name="timeout" type="number" value="${p?.timeout_s ?? 10}"></label>
+      <label class="span2">Cible<input name="target" value="${esc(p?.target ?? "")}" placeholder="https://zerbaib.fr · mail.zerbaib.fr:587 · 1.1.1.1"></label>
+      <label>Code HTTP attendu<input name="code" type="number" value="${p?.expect_code ?? ""}" placeholder="vide : 2xx ou 3xx"></label>
+      <label>Mot-clé dans la réponse<input name="keyword" value="${esc(p?.keyword ?? "")}"></label>
+    </form>`, async (f) => {
+    await call("save_probe", { id: p?.id ?? null, probe: {
+      name: f.get("name"), public_group: f.get("group"), kind: f.get("kind"), target: f.get("target"),
+      expect_code: num(f.get("code")), keyword: f.get("keyword"), timeout_s: Number(f.get("timeout")),
+    } });
+    message("Sonde enregistrée.");
+    setTimeout(statusModal, 0);
+  });
+}
+
 async function settingsModal() {
   const s = await call("settings");
   modal("Réglages", `
+    ${settingsTabs("general")}
     <form class="grid2">
       <label class="check span2"><input type="checkbox" name="tunnel_enabled" ${s.tunnel_enabled ? "checked" : ""}> Tunnel WireGuard intégré (sinon connexion directe)</label>
       <label>Adresse dans le tunnel<input name="tunnel_address" value="${esc(s.tunnel_address)}" placeholder="10.66.0.2"></label>
@@ -972,6 +1075,7 @@ async function settingsModal() {
     await refreshStatus();
     message("Réglages enregistrés (le tunnel s'applique au prochain déverrouillage).");
   });
+  bindSettingsTabs();
 }
 
 // ---------- événements ----------

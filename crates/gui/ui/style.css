@@ -258,3 +258,16 @@ body.offline #d-edit, body.offline #d-delete { opacity: .4; pointer-events: none
 #setup-test-result.ok { color: var(--ok); } #setup-test-result.bad { color: var(--bad); }
 .small-hint { font-size: 11.5px; }
 #setup-form { width: 640px; max-height: 94vh; overflow: auto; }
+
+/* Réglages : onglets et page de statut */
+.tabs-line { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: -4px 0 14px; }
+.tab-link { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); padding: 8px 14px; }
+.tab-link.on { color: var(--accent); border-bottom-color: var(--accent); }
+.status-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 26px; text-align: left; }
+.status-cols input, .status-cols select { width: 100%; min-width: 0; }
+.status-cols input[type=checkbox] { width: auto; }
+.status-cols label { display: block; margin-bottom: 8px; }
+.status-hosts .row { display: grid; grid-template-columns: 22px 100px minmax(0, 1fr) minmax(0, 1fr); gap: 8px; align-items: center; padding: 4px 9px; }
+.status-hosts .host-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note { text-align: left; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; color: var(--muted); font-size: 13px; }
+#statut-pill { white-space: nowrap; flex: none; }

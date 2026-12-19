@@ -2138,3 +2138,189 @@ async fn reglages_du_tunnel_au_verrouillage() {
         .unwrap();
     assert!(!Config::load(&path).unwrap().tunnel.enabled);
 }
+
+/// Écran « Page de statut » (P) : réglages, publication, sondes.
+#[tokio::test]
+async fn status_page_settings_hosts_probes() {
+    let Some(mut app) = app().await else { return };
+    seed(&mut app).await;
+    press(&mut app, &[k(KeyCode::Char('P'))]).await;
+    assert!(matches!(app.mode, Mode::StatusPage { selected: 0 }));
+    let s = draw(&app);
+    assert!(s.contains("Page de statut"), "{s}");
+    assert!(s.contains("relevé 60 s"));
+    assert!(s.contains("(privé)"));
+
+    // Réglages : valeur invalide puis correcte.
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.title.contains("Page de statut")));
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, "Statut zerbaib.fr").await;
+    press(&mut app, &[k(KeyCode::Tab), k(KeyCode::Tab), ctrl('u')]).await;
+    typ(&mut app, "abc").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(
+        matches!(&app.mode, Mode::Form(f) if f.error.as_deref() == Some("intervalle invalide"))
+    );
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, "30").await;
+    choose(&mut app, 5, "masquée").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(app.mode, Mode::StatusPage { .. }));
+    let st = app.ws.db.status_settings().await.unwrap();
+    assert_eq!(st.title, "Statut zerbaib.fr");
+    assert_eq!(st.interval_s, 30);
+    assert!(!st.show_latency);
+
+    // p : publie le premier hôte sous son nom, puis le retire.
+    press(&mut app, &[k(KeyCode::Down), k(KeyCode::Char('p'))]).await;
+    assert!(app.status.contains("publié"), "{}", app.status);
+    assert_eq!(app.public_count, 1);
+    assert!(draw(&app).contains("1 public(s)"));
+    press(&mut app, &[k(KeyCode::Char(' '))]).await;
+    assert!(app.status.contains("retiré"));
+    assert_eq!(app.public_count, 0);
+    // p sur la ligne des réglages : rien.
+    press(&mut app, &[k(KeyCode::Up), k(KeyCode::Char('p'))]).await;
+    assert_eq!(app.status, "Choisissez un hôte.");
+
+    // ↵ sur un hôte : nom et groupe publics.
+    press(&mut app, &[k(KeyCode::Down), k(KeyCode::Enter)]).await;
+    choose(&mut app, 0, "oui").await;
+    press(&mut app, &[k(KeyCode::Tab), ctrl('u')]).await;
+    typ(&mut app, "Routeur principal").await;
+    press(&mut app, &[k(KeyCode::Tab)]).await;
+    typ(&mut app, "Réseau").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    let p = app.ws.db.public_hosts().await.unwrap();
+    assert_eq!(p[0].public_name, "Routeur principal");
+    assert_eq!(p[0].public_group, "Réseau");
+    assert!(draw(&app).contains("→ Routeur principal"));
+    // Nom public vide : refusé.
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Char('e')),
+            k(KeyCode::Tab),
+            ctrl('u'),
+            k(KeyCode::Enter),
+        ],
+    )
+    .await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.is_some()));
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+    assert!(matches!(app.mode, Mode::StatusPage { .. }));
+
+    // a : sonde invalide puis valide.
+    press(&mut app, &[k(KeyCode::Char('a'))]).await;
+    typ(&mut app, "zerbaib.fr").await;
+    press(
+        &mut app,
+        &[k(KeyCode::Tab), k(KeyCode::Tab), k(KeyCode::Tab)],
+    )
+    .await;
+    typ(&mut app, "ftp://x").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.is_some()));
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, "https://zerbaib.fr").await;
+    press(&mut app, &[k(KeyCode::Tab)]).await;
+    typ(&mut app, "abc").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.error.as_deref() == Some("code HTTP invalide")));
+    press(&mut app, &[ctrl('u')]).await;
+    typ(&mut app, "200").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(
+        app.status.contains("Sonde zerbaib.fr enregistrée"),
+        "{}",
+        app.status
+    );
+    let probes = app.ws.db.probes().await.unwrap();
+    assert_eq!(probes[0].expect_code, Some(200));
+    assert_eq!(probes[0].public_group, "Sites web");
+    assert!(draw(&app).contains("https://zerbaib.fr"));
+
+    // ↵ sur la sonde (dernière ligne) : modification.
+    let last = app.status_entries.len() - 1;
+    app.mode = Mode::StatusPage { selected: last };
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(&app.mode, Mode::Form(f) if f.title.contains("Sonde zerbaib.fr")));
+    choose(&mut app, 2, "tcp").await;
+    press(&mut app, &[k(KeyCode::Tab), ctrl('u')]).await;
+    typ(&mut app, "zerbaib.fr:443").await;
+    press(&mut app, &[k(KeyCode::Tab), ctrl('u'), k(KeyCode::Enter)]).await;
+    assert_eq!(app.ws.db.probes().await.unwrap()[0].label(), "tcp 443");
+
+    // d : confirmation refusée puis acceptée.
+    app.mode = Mode::StatusPage { selected: last };
+    press(&mut app, &[k(KeyCode::Char('d')), k(KeyCode::Char('n'))]).await;
+    assert!(matches!(app.mode, Mode::StatusPage { .. }));
+    app.mode = Mode::StatusPage { selected: last };
+    press(&mut app, &[k(KeyCode::Char('d')), k(KeyCode::Char('o'))]).await;
+    assert!(matches!(app.mode, Mode::StatusPage { .. }));
+    assert!(app.ws.db.probes().await.unwrap().is_empty());
+    // d sur un hôte : rien.
+    press(&mut app, &[k(KeyCode::Down), k(KeyCode::Char('d'))]).await;
+    assert!(matches!(app.mode, Mode::StatusPage { .. }));
+    press(&mut app, &[k(KeyCode::Char('x')), k(KeyCode::Esc)]).await;
+    assert!(matches!(app.mode, Mode::Normal));
+    // Terminal large : la barre du haut dépend du nom de la machine.
+    let mut t = Terminal::new(TestBackend::new(400, 40)).unwrap();
+    t.draw(|f| ui::draw(f, &app)).unwrap();
+    let top = screen(&t);
+    assert!(
+        top.contains("◉ statut : 1 public"),
+        "{}",
+        top.lines().next().unwrap()
+    );
+
+    // Ligne absente.
+    app.mode = Mode::StatusPage { selected: 99 };
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(app.mode, Mode::StatusPage { selected: 99 }));
+}
+
+/// Formulaire d'hôte : champs publics.
+#[tokio::test]
+async fn host_form_public_fields() {
+    let Some(mut app) = app().await else { return };
+    seed(&mut app).await;
+    let host = app.ws.hosts().await.unwrap().remove(0);
+    let form = app.host_form(Some(&host)).await;
+    assert_eq!(form.fields.len(), 11);
+    assert_eq!(form.fields[8].value, "non");
+    app.mode = Mode::Form(form);
+    choose(&mut app, 8, "oui").await;
+    if let Mode::Form(f) = &mut app.mode {
+        f.fields[9].value.clear();
+        f.fields[10].value = "Infra".into();
+    }
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    let p = app.ws.db.public_hosts().await.unwrap();
+    assert_eq!(p[0].public_name, host.name, "nom vide : nom de l'hôte");
+    let form = app.host_form(Some(&host)).await;
+    assert_eq!(form.fields[8].value, "oui");
+    assert_eq!(form.fields[10].value, "Infra");
+}
+
+/// Page de statut hors ligne : ouverture impossible, modifications
+/// bloquées.
+#[tokio::test]
+async fn status_page_offline() {
+    let Some(mut app) = app().await else { return };
+    press(&mut app, &[k(KeyCode::Char('P'))]).await;
+    app.ws.set_link(rackline_core::cache::Link::offline(
+        rackline_core::cache::now(),
+        rackline_core::cache::now(),
+        "test",
+    ));
+    press(&mut app, &[k(KeyCode::Char('a'))]).await;
+    assert!(matches!(app.mode, Mode::StatusPage { .. }));
+    assert!(app.status.contains("hors ligne"));
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+    app.ws.db.close().await;
+    press(&mut app, &[k(KeyCode::Char('P'))]).await;
+    assert!(matches!(app.mode, Mode::Normal));
+    assert!(app.status.starts_with("Page de statut :"), "{}", app.status);
+}

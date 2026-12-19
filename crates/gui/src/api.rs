@@ -131,6 +131,8 @@ pub struct Status {
     pub hosts: usize,
     /// Sessions SSH ouvertes (elles survivent au verrouillage).
     pub sessions: usize,
+    /// Hôtes publiés sur la page de statut.
+    pub public_hosts: usize,
 }
 
 /// Paramètres du premier lancement.
@@ -186,6 +188,31 @@ pub struct HostForm {
     pub credential_id: Option<Id>,
     pub ssh_key_id: Option<Id>,
     pub notes: String,
+    /// Page de statut : publier l'hôte (absent : inchangé).
+    #[serde(default)]
+    pub public: Option<bool>,
+    #[serde(default)]
+    pub public_name: String,
+    #[serde(default)]
+    pub public_group: String,
+}
+
+/// Réglages de la page de statut, hôtes et sondes.
+#[derive(Debug, Clone, Serialize)]
+pub struct StatusPageView {
+    pub settings: rackline_core::statut::Settings,
+    pub hosts: Vec<PublicHostView>,
+    pub probes: Vec<rackline_core::statut::Probe>,
+}
+
+/// Un hôte et sa publication.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicHostView {
+    pub id: Id,
+    pub name: String,
+    pub public: bool,
+    pub public_name: String,
+    pub public_group: String,
 }
 
 /// Fiche d'un hôte, prête à afficher.
@@ -196,6 +223,8 @@ pub struct HostDetail {
     pub credential: Option<String>,
     pub ssh_key: Option<String>,
     pub fingerprints: Vec<String>,
+    /// Nom et groupe publics, si l'hôte est sur la page de statut.
+    pub public: Option<rackline_core::statut::PublicHost>,
 }
 
 /// Entrées du coffre (sans aucun secret).
@@ -322,6 +351,10 @@ impl GuiState {
             Some(ws) => ws.hosts().await.map(|h| h.len()).unwrap_or(0),
             None => 0,
         };
+        let public_hosts = match &inner.ws {
+            Some(ws) => ws.db.public_hosts().await.map(|p| p.len()).unwrap_or(0),
+            None => 0,
+        };
         let tunnel = inner.ws.as_ref().and_then(Workspace::tunnel_status);
         Status {
             configured: self.config_path.exists(),
@@ -341,6 +374,7 @@ impl GuiState {
             lock_after_minutes: config.vault.lock_after_minutes,
             hosts,
             sessions: self.ssh_count(),
+            public_hosts,
         }
     }
 
@@ -802,7 +836,15 @@ impl GuiState {
                 .into_iter()
                 .map(|k| format!("{} {}", k.key_type, k.fingerprint))
                 .collect();
+            let public = ws
+                .db
+                .public_hosts()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .find(|p| p.host_id == id);
             Ok(HostDetail {
+                public,
                 category_path: host.category_id.and_then(|c| tree.path_of(c)),
                 host,
                 credential,
@@ -826,11 +868,90 @@ impl GuiState {
             wg_profile_id: None,
             notes: form.notes,
         };
-        self.with_ws_write(async |ws| match form.id {
-            Some(id) => ws.db.update_host(id, &new).await,
-            None => ws.db.create_host(&new).await,
+        self.with_ws_write(async |ws| {
+            let h = match form.id {
+                Some(id) => ws.db.update_host(id, &new).await?,
+                None => ws.db.create_host(&new).await?,
+            };
+            if let Some(public) = form.public {
+                let name = match form.public_name.trim() {
+                    "" => h.name.as_str(),
+                    n => n,
+                };
+                ws.db
+                    .set_public_host(h.id, public.then_some((name, form.public_group.as_str())))
+                    .await?;
+            }
+            Ok(h)
         })
         .await
+    }
+
+    /// Page de statut : réglages, hôtes (publiés ou non) et sondes.
+    pub async fn status_page(&self) -> Result<StatusPageView> {
+        self.with_ws(async |ws| {
+            let public = ws.db.public_hosts().await?;
+            let mut hosts = ws.hosts().await?;
+            hosts.sort_by_key(|h| h.name.to_lowercase());
+            Ok(StatusPageView {
+                settings: ws.db.status_settings().await?,
+                hosts: hosts
+                    .into_iter()
+                    .map(|h| {
+                        let p = public.iter().find(|p| p.host_id == h.id);
+                        PublicHostView {
+                            id: h.id,
+                            public: p.is_some(),
+                            public_name: p.map_or(h.name.clone(), |p| p.public_name.clone()),
+                            public_group: p.map(|p| p.public_group.clone()).unwrap_or_default(),
+                            name: h.name,
+                        }
+                    })
+                    .collect(),
+                probes: ws.db.probes().await?,
+            })
+        })
+        .await
+    }
+
+    /// Enregistre les réglages de la page et la publication des hôtes.
+    pub async fn save_status_page(
+        &self,
+        settings: rackline_core::statut::Settings,
+        hosts: Vec<PublicHostView>,
+    ) -> Result<()> {
+        self.with_ws_write(async |ws| {
+            ws.db.save_status_settings(&settings).await?;
+            for h in &hosts {
+                ws.db
+                    .set_public_host(
+                        h.id,
+                        h.public
+                            .then_some((h.public_name.as_str(), h.public_group.as_str())),
+                    )
+                    .await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Crée (sans `id`) ou modifie une sonde web.
+    pub async fn save_probe(
+        &self,
+        id: Option<Id>,
+        probe: rackline_core::statut::NewProbe,
+    ) -> Result<rackline_core::statut::Probe> {
+        self.with_ws_write(async |ws| match id {
+            Some(id) => ws.db.update_probe(id, &probe).await,
+            None => ws.db.create_probe(&probe).await,
+        })
+        .await
+    }
+
+    pub async fn delete_probe(&self, id: Id) -> Result<()> {
+        self.with_ws_write(async |ws| ws.db.delete_probe(id).await)
+            .await
     }
 
     pub async fn delete_host(&self, id: Id) -> Result<()> {
