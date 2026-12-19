@@ -335,7 +335,7 @@ Répond `200` avec le texte `ok` tant que le processus tourne, même avant le pr
 
 Une panne est donc signalée au bout de deux tours au plus (environ deux minutes avec l'intervalle par défaut), et un échec isolé ne crée ni changement d'état ni incident (il compte quand même dans la disponibilité).
 
-**Redémarrage du service** : les incidents restés ouverts sont repris. Le service concerné repart `hors_ligne` avec son incident d'origine, jusqu'à sa première vérification réussie. Les incidents des services qui ne sont plus publiés sont refermés.
+**Redémarrage du service** : les incidents restés ouverts sont repris. Le service concerné repart `hors_ligne` avec son incident d'origine, jusqu'à sa première vérification réussie. Les incidents des services qui ne sont plus publiés sont refermés. Attention : un service retiré de la page *pendant* une panne garde son incident `en_cours` dans la liste jusqu'au prochain redémarrage du service.
 
 **Base injoignable** : le service continue et l'API sert le dernier rapport réussi. `genere_a` cesse alors d'avancer : un rapport plus vieux que deux ou trois `intervalle_s` veut dire que les données ne sont plus à jour.
 

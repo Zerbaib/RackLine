@@ -351,6 +351,8 @@ server {
 
 ### API JSON
 
+La documentation complète (chaque champ, le calcul des états et des incidents, les raisons d'échec, des exemples de bot en Python et JavaScript) est dans [docs/api-statut.md](docs/api-statut.md).
+
 Pour un bot (Discord…) qui gère les alertes : toutes les réponses sont en JSON, sans cache, avec `Access-Control-Allow-Origin: *`. Avant le premier relevé, l'API répond `503` avec `{"erreur": "premier relevé en cours"}`.
 
 | Route | Contenu |
@@ -362,7 +364,7 @@ Pour un bot (Discord…) qui gère les alertes : toutes les réponses sont en JS
 
 ```json
 {
-  "version": "1.7.23",
+  "version": "1.9.33",
   "titre": "Statut zerbaib.fr",
   "sous_titre": "Infrastructure et services",
   "genere_a": 1797634800,
