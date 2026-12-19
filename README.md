@@ -507,6 +507,8 @@ Il est monté entièrement en espace utilisateur, **sans droits root ni interfac
 - **Ce qui passe par le tunnel :** MariaDB, les sessions SSH et les métriques des hôtes, dès que leur adresse IPv4 est dans `AllowedIPs`. Les autres adresses restent en direct.
 - **Réglages :** touche `S` dans la TUI, ⚙ dans la GUI. Adresse dans le tunnel, clé publique et endpoint du pair, AllowedIPs, keepalive.
 - **Clé privée :** collez-la en base64, ou tapez `générer` pour créer une nouvelle paire. Elle est chiffrée dans le fichier local, et la clé publique à déclarer chez le pair s'affiche dans les réglages.
+- **Clé pré-partagée (`PresharedKey`) :** optionnelle, à remplir seulement si le pair en donne une ; sans elle, ou avec une autre, aucune poignée de main n'aboutit. Elle est chiffrée dans le fichier local comme la clé privée. Champ vide : la clé enregistrée est gardée ; `aucune` : elle est retirée.
+- **Import d'un fichier `.conf` :** si l'administrateur du pair vous donne un fichier WireGuard standard (`[Interface]` / `[Peer]`), « ⇩ Importer un fichier .conf » dans la GUI, ou le chemin dans le champ « Fichier .conf » puis `F3` dans la TUI, remplit tous les champs (clé privée et clé pré-partagée comprises). Seul le premier `[Peer]` est lu, et les adresses IPv6 sont ignorées. Vérifiez puis enregistrez.
 - **Sans joindre la base :** quand la base n'est joignable qu'à travers le tunnel, on le règle avant d'y accéder.
   - **Au premier lancement :** cochez « Passer par un tunnel WireGuard » dans la GUI, ou passez le tunnel à « activé » dans la TUI. Collez la clé privée ou générez-la ; la clé publique à déclarer chez le pair s'affiche. « Tester la connexion » (`F2` dans la TUI) vérifie la poignée de main puis la base avant de créer le coffre.
   - **Sur l'écran de verrouillage :** tapez le mot de passe maître puis « ⚙ Réglages du tunnel » (`F2` dans la TUI). Seul le coffre local est ouvert ; « Enregistrer et déverrouiller » monte ensuite le tunnel et joint la base.
@@ -522,6 +524,7 @@ Côté pair (serveur WireGuard du site), il suffit de déclarer Rackline comme u
 ```ini
 [Peer]
 PublicKey = <clé publique affichée dans les réglages>
+# PresharedKey = <clé pré-partagée>   (optionnelle, la même des deux côtés)
 AllowedIPs = 10.66.0.2/32
 ```
 
@@ -557,6 +560,8 @@ peer_public_key = "…"
 endpoint = "vpn.example.net:51820"
 allowed_ips = "10.66.0.0/24, 192.168.10.0/24"
 keepalive = 25
+private_key = "…:…"         # chiffrée
+preshared_key = "…:…"       # chiffrée, seulement si le pair en utilise une
 
 [vault]
 # Verrouillage automatique après X minutes d'inactivité (0 = jamais)
@@ -619,7 +624,7 @@ La TUI est testée sur un terminal virtuel (`ratatui::backend::TestBackend`) ave
 - Chaque secret (mot de passe, clé privée SSH, clé privée WireGuard) est chiffré côté client avec XChaCha20-Poly1305 avant d'aller en base : MariaDB ne voit que du chiffré. Chaque chiffré est lié à sa table : on ne peut pas le recopier ailleurs.
 - Le mot de passe maître n'est jamais stocké, même haché : une valeur connue chiffrée sert à le vérifier.
 - Le coffre se verrouille après X minutes d'inactivité ou avec `L` ; la clé est alors effacée de la mémoire. Il faut le déverrouiller pour tout : liste des hôtes comme nouvelles connexions. Les sessions SSH déjà ouvertes restent actives.
-- Le fichier local ne garde le mot de passe MariaDB et la clé WireGuard que chiffrés, avec son propre sel.
+- Le fichier local ne garde le mot de passe MariaDB et les clés WireGuard (privée et pré-partagée) que chiffrés, avec son propre sel.
 - Empreintes SSH vérifiées à chaque connexion (premier contact enregistré, changement de clé bloqué).
 - Sauvegardes `.rlbak` entièrement chiffrées avec leur propre mot de passe (Argon2id + XChaCha20-Poly1305) : les secrets n'y sont jamais en clair.
 - Le cache hors ligne (`cache.rlc`) est chiffré avec la clé du coffre local, et les secrets qu'il contient restent chiffrés avec la clé de la base.

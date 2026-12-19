@@ -8,6 +8,18 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.7.26 (19/12/2026)
+
+```diff
++) cœur - tunnel WireGuard : clé pré-partagée (PresharedKey) optionnelle, chiffrée dans le fichier local et transmise au pair ; vide = gardée, « aucune » = retirée;
++) cœur - lecture d'un fichier WireGuard standard (.conf, [Interface]/[Peer]) pour remplir les réglages du tunnel;
++) tui - champ « Clé pré-part. » au premier lancement, à l'écran de verrouillage (F2) et dans les réglages (S) ; F3 importe le fichier .conf indiqué;
++) gui - champ « Clé pré-partagée » et bouton « Importer un fichier .conf » au premier lancement, dans les réglages du tunnel de l'écran de verrouillage et dans les réglages;
+~) tui - les réglages (S) reprennent les champs du tunnel du premier lancement, dans le même ordre;
+~) tunnel - sans la clé pré-partagée exigée par le pair, aucune poignée de main n'aboutissait (« pool timed out »);
++) doc - README : clé pré-partagée et import d'un .conf;
+```
+
 ## v1.7.22 (19/12/2026)
 
 ```diff
