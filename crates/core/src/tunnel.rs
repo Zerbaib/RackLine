@@ -194,6 +194,10 @@ pub struct Status {
     pub handshake: Option<Duration>,
     pub tx_bytes: u64,
     pub rx_bytes: u64,
+    /// Datagrammes UDP reçus du pair, poignée de main comprise : s'il en
+    /// arrive sans poignée de main réussie, le pair répond mais les clés
+    /// ne concordent pas (le plus souvent la clé pré-partagée).
+    pub datagrams_rx: u64,
 }
 
 impl Status {
@@ -252,7 +256,7 @@ impl std::fmt::Debug for Tunnel {
 
 impl Tunnel {
     /// Monte le tunnel : socket UDP vers le pair et pilote en tâche de fond.
-    /// La poignée de main se fait à la première connexion.
+    /// La poignée de main part dès le montage.
     pub async fn start(settings: Settings) -> Result<Self> {
         let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
         let local_port = udp.local_addr()?.port();
@@ -287,9 +291,23 @@ impl Tunnel {
         })
     }
 
-    /// Vrai si l'adresse passe par le tunnel (AllowedIPs).
+    /// Vrai si l'adresse passe par le tunnel (AllowedIPs). Le poste
+    /// lui-même (127.0.0.0/8) reste toujours en direct, même avec
+    /// `0.0.0.0/0`.
     pub fn routes(&self, ip: Ipv4Addr) -> bool {
-        self.allowed.iter().any(|n| n.contains(ip))
+        !ip.is_loopback() && self.allowed.iter().any(|n| n.contains(ip))
+    }
+
+    /// Attend la première poignée de main, au plus `delay`, et rend l'état.
+    pub async fn wait_handshake(&self, delay: Duration) -> Status {
+        let end = tokio::time::Instant::now() + delay;
+        loop {
+            let st = self.status();
+            if st.handshake.is_some() || tokio::time::Instant::now() >= end {
+                return st;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// État courant (poignée de main, octets échangés).
@@ -485,6 +503,8 @@ struct Driver {
     cmd: mpsc::WeakUnboundedSender<Cmd>,
     status: Arc<Mutex<Status>>,
     buf: Vec<u8>,
+    /// Datagrammes reçus du pair.
+    datagrams_rx: u64,
 }
 
 fn now() -> smoltcp::time::Instant {
@@ -539,11 +559,19 @@ impl Driver {
             cmd,
             status,
             buf: vec![0u8; UDP_BUF],
+            datagrams_rx: 0,
         }
     }
 
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
         let mut udp_buf = vec![0u8; UDP_BUF];
+        // Poignée de main dès le montage : l'état du tunnel dit tout de
+        // suite si le pair répond, même si rien ne passe encore par lui.
+        if let TunnResult::WriteToNetwork(out) =
+            self.tunn.format_handshake_initiation(&mut self.buf, false)
+        {
+            let _ = self.udp.send_to(out, self.peer).await;
+        }
         let mut timers = tokio::time::interval(TICK);
         loop {
             self.step().await;
@@ -584,6 +612,7 @@ impl Driver {
 
     /// Paquet UDP reçu du pair.
     async fn incoming(&mut self, datagram: &[u8], from: SocketAddr) {
+        self.datagrams_rx += 1;
         let mut input = datagram;
         loop {
             match self.tunn.decapsulate(Some(from.ip()), input, &mut self.buf) {
@@ -619,6 +648,7 @@ impl Driver {
                 handshake,
                 tx_bytes: tx as u64,
                 rx_bytes: rx as u64,
+                datagrams_rx: self.datagrams_rx,
             };
         }
     }

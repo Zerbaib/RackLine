@@ -637,12 +637,33 @@ async fn connect(config: &Config, local: &MasterKey) -> Result<(Result<Db>, Opti
 /// puis base. Rend un résumé à afficher.
 pub async fn test_connection(config: &Config, local: &MasterKey) -> Result<String> {
     let (db, tunnel) = connect(config, local).await?;
+    // La poignée de main part dès le montage : on lui laisse quelques
+    // secondes si l'essai de la base a été plus rapide.
+    let wg = match &tunnel {
+        Some(t) => Some(t.wait_handshake(HANDSHAKE_WAIT).await),
+        None => None,
+    };
+    let routed = match &tunnel {
+        Some(t) => db_routed(t, &config.database.host).await,
+        None => false,
+    };
+    let missed = wg
+        .as_ref()
+        .filter(|st| st.handshake.is_none())
+        .map(|st| handshake_hint(&config.tunnel.endpoint, st));
+    if let (Some(hint), Err(e)) = (&missed, &db) {
+        return Err(Error::Offline(format!("{hint} ; base : {e}")));
+    }
     let db = match db {
         Ok(db) => db,
         Err(e) => {
-            return Err(match tunnel.map(|t| t.status().handshake) {
-                Some(None) => Error::Offline(format!(
-                    "aucune poignée de main WireGuard : vérifiez l'endpoint, la clé du pair et la clé publique déclarée chez lui ({e})"
+            return Err(match (&wg, routed) {
+                (Some(_), false) => Error::Offline(format!(
+                    "poignée de main WireGuard réussie, mais la base ({}) n'est pas dans AllowedIPs : elle est jointe en direct ({e})",
+                    config.database.host
+                )),
+                (Some(_), true) => Error::Offline(format!(
+                    "poignée de main WireGuard réussie, mais la base ne répond pas à travers le tunnel : vérifiez son adresse côté pair et le pare-feu ({e})"
                 )),
                 _ => e,
             });
@@ -653,13 +674,50 @@ pub async fn test_connection(config: &Config, local: &MasterKey) -> Result<Strin
         .await?;
     db.close().await;
     let mut parts = Vec::new();
-    match tunnel.map(|t| t.status().handshake) {
-        Some(Some(_)) => parts.push("✓ poignée de main WireGuard".to_owned()),
-        Some(None) => parts.push("tunnel monté, mais la base ne passe pas par lui".to_owned()),
-        None => {}
+    match (wg, missed, routed) {
+        (Some(_), Some(hint), _) => parts.push(format!("⚠ {hint}")),
+        (Some(_), None, true) => parts.push("✓ poignée de main WireGuard".to_owned()),
+        (Some(_), None, false) => parts.push(
+            "✓ poignée de main WireGuard, mais la base ne passe pas par le tunnel".to_owned(),
+        ),
+        (None, _, _) => {}
     }
     parts.push(format!("✓ MariaDB {version} joint"));
     Ok(parts.join(" · "))
+}
+
+/// Délai laissé à la poignée de main lors d'un essai.
+const HANDSHAKE_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Vrai si la base passe par le tunnel.
+async fn db_routed(t: &Tunnel, host: &str) -> bool {
+    match host.parse::<Ipv4Addr>() {
+        Ok(ip) => t.routes(ip),
+        Err(_) => tokio::net::lookup_host((host, 0))
+            .await
+            .ok()
+            .and_then(|mut a| {
+                a.find_map(|a| match a.ip() {
+                    IpAddr::V4(v) => Some(v),
+                    IpAddr::V6(_) => None,
+                })
+            })
+            .is_some_and(|ip| t.routes(ip)),
+    }
+}
+
+/// Explication d'une poignée de main manquée, selon ce que le pair a
+/// renvoyé.
+fn handshake_hint(endpoint: &str, st: &crate::tunnel::Status) -> String {
+    if st.datagrams_rx > 0 {
+        format!(
+            "aucune poignée de main WireGuard : le pair ({endpoint}) répond, mais les clés ne concordent pas. Vérifiez la clé pré-partagée (PresharedKey), identique des deux côtés, et la clé publique du pair"
+        )
+    } else {
+        format!(
+            "aucune poignée de main WireGuard : le pair ({endpoint}) n'a rien répondu. Vérifiez l'endpoint (hôte et port UDP joignables), la clé publique du pair, et que la clé publique de ce poste est déclarée chez lui"
+        )
+    }
 }
 
 /// Cause courte d'une panne, pour les alertes.
@@ -890,10 +948,24 @@ mod tests {
         let mut other = c.clone();
         other.database.port = 3307;
         let e = test_connection(&other, &k).await.unwrap_err();
-        assert!(
-            e.to_string().contains("MariaDB") || e.to_string().contains("base"),
-            "{e}"
-        );
+        assert!(e.to_string().contains("à travers le tunnel"), "{e}");
+        // Base injoignable hors AllowedIPs : signalée comme directe.
+        let mut hors = c.clone();
+        hors.database.host = "127.0.0.1".into();
+        hors.database.port = 1;
+        let e = test_connection(&hors, &k).await.unwrap_err();
+        assert!(e.to_string().contains("pas dans AllowedIPs"), "{e}");
+        // Mauvaise clé pré-partagée : le pair répond, les clés ne concordent pas.
+        let mut psk = c.clone();
+        let (autre, _) = crate::tunnel::generate_keypair().unwrap();
+        psk.set_wg_psk_input(&k, &autre).unwrap();
+        let e = test_connection(&psk, &k).await.unwrap_err();
+        assert!(e.to_string().contains("clé pré-partagée"), "{e}");
+        // Mauvaise clé du pair : rien ne revient.
+        let mut muet = c.clone();
+        muet.tunnel.peer_public_key = crate::tunnel::generate_keypair().unwrap().1;
+        let e = test_connection(&muet, &k).await.unwrap_err();
+        assert!(e.to_string().contains("n'a rien répondu"), "{e}");
         // Base hors AllowedIPs : le tunnel est monté mais pas utilisé.
         let mut direct = c.clone();
         let orig = Config::load(
