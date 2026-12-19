@@ -897,28 +897,15 @@ impl App {
     /// Formulaire des réglages (tunnel WireGuard optionnel, verrouillage).
     pub fn settings_form(&self) -> Form {
         let c = &self.ws.config;
-        let onoff = vec!["désactivé".to_owned(), "activé".to_owned()];
+        let mut fields = super::tunnel_fields(&c.tunnel_input());
+        fields.push(Field::text(
+            "Verrou (min)",
+            c.vault.lock_after_minutes.to_string(),
+        ));
         Form {
             kind: FormKind::Settings,
-            title: " Réglages ".into(),
-            fields: vec![
-                Field::choice(
-                    "Tunnel WG",
-                    if c.tunnel.enabled {
-                        "activé"
-                    } else {
-                        "désactivé"
-                    },
-                    onoff,
-                ),
-                Field::text("Adresse", c.tunnel.address.clone()),
-                Field::text("Clé pair", c.tunnel.peer_public_key.clone()),
-                Field::text("Endpoint", c.tunnel.endpoint.clone()),
-                Field::text("AllowedIPs", c.tunnel.allowed_ips.clone()),
-                Field::text("Keepalive", c.tunnel.keepalive.to_string()),
-                Field::secret("Clé privée"),
-                Field::text("Verrou (min)", c.vault.lock_after_minutes.to_string()),
-            ],
+            title: " Réglages · F3 importer un .conf ".into(),
+            fields,
             focus: 0,
             error: None,
             note: self
@@ -1253,29 +1240,12 @@ impl App {
             | FormKind::AddProbe
             | FormKind::EditProbe(_) => self.submit_status(form).await,
             FormKind::Settings => {
-                let lock: u32 = v(7)
+                let lock: u32 = v(super::TUNNEL_FIELDS)
                     .parse()
                     .map_err(|_| "délai de verrouillage invalide".to_owned())?;
-                let keepalive: u16 = v(5).parse().map_err(|_| "keepalive invalide".to_owned())?;
-                if !form.fields[6].value.trim().is_empty() {
-                    self.ws
-                        .set_wg_private_key(&form.fields[6].value)
-                        .map_err(|e| e.to_string())?;
-                }
-                let c = &mut self.ws.config;
-                c.tunnel.enabled = v(0) == "activé";
-                c.tunnel.address = v(1);
-                c.tunnel.peer_public_key = v(2);
-                c.tunnel.endpoint = v(3);
-                c.tunnel.allowed_ips = v(4);
-                c.tunnel.keepalive = keepalive;
-                c.vault.lock_after_minutes = lock;
-                if c.tunnel.enabled {
-                    if c.tunnel.private_key.is_none() {
-                        return Err("tunnel activé sans clé privée WireGuard".into());
-                    }
-                    rackline_core::tunnel::check(&c.tunnel).map_err(|e| e.to_string())?;
-                }
+                let input = super::read_tunnel(&form.fields[..super::TUNNEL_FIELDS])?;
+                self.ws.apply_tunnel(&input).map_err(|e| e.to_string())?;
+                self.ws.config.vault.lock_after_minutes = lock;
                 self.ws.save_config().map_err(|e| e.to_string())?;
                 Ok(match self.ws.wg_public_key() {
                     Some(pk) => format!(

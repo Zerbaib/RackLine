@@ -188,10 +188,13 @@ async fn unlock_screen<B: Backend>(
     }
 }
 
-/// Champs des réglages du tunnel (premier lancement, écran de verrouillage).
-const TUNNEL_FIELDS: usize = 7;
+/// Champs des réglages du tunnel (premier lancement, écran de
+/// verrouillage, réglages).
+pub(super) const TUNNEL_FIELDS: usize = 9;
+/// Libellé du champ « fichier WireGuard à importer » (F3).
+const WG_CONF_LABEL: &str = "Fichier .conf";
 
-fn tunnel_fields(t: &TunnelInput) -> Vec<Field> {
+pub(super) fn tunnel_fields(t: &TunnelInput) -> Vec<Field> {
     let onoff = vec!["désactivé".to_owned(), "activé".to_owned()];
     vec![
         Field::choice(
@@ -205,10 +208,12 @@ fn tunnel_fields(t: &TunnelInput) -> Vec<Field> {
         Field::text("AllowedIPs", t.allowed_ips.clone()),
         Field::text("Keepalive", t.keepalive.to_string()),
         Field::secret("Clé privée WG"),
+        Field::secret("Clé pré-part."),
+        Field::text(WG_CONF_LABEL, String::new()),
     ]
 }
 
-fn read_tunnel(f: &[Field]) -> std::result::Result<TunnelInput, String> {
+pub(super) fn read_tunnel(f: &[Field]) -> std::result::Result<TunnelInput, String> {
     Ok(TunnelInput {
         enabled: f[0].value == "activé",
         address: f[1].value.clone(),
@@ -221,7 +226,46 @@ fn read_tunnel(f: &[Field]) -> std::result::Result<TunnelInput, String> {
             .parse()
             .map_err(|_| "keepalive invalide".to_owned())?,
         private_key: f[6].value.clone(),
+        preshared_key: f[7].value.clone(),
     })
+}
+
+/// F3 : remplit les champs du tunnel depuis le fichier WireGuard indiqué
+/// (`wg0.conf` donné par l'administrateur du pair). Sans effet si le
+/// formulaire n'a pas de réglages du tunnel.
+fn import_wg_conf(form: &mut Form) {
+    let Some(i) = form.fields.iter().position(|f| f.label == WG_CONF_LABEL) else {
+        return;
+    };
+    let at = i + 1 - TUNNEL_FIELDS;
+    let path = app::expand_home(form.fields[i].value.trim());
+    if path.is_empty() {
+        form.focus = i;
+        form.error = Some("indiquez le chemin du fichier .conf puis F3".into());
+        return;
+    }
+    let res = std::fs::read_to_string(&path)
+        .map_err(|e| format!("{path} : {e}"))
+        .and_then(|text| TunnelInput::from_wg_conf(&text).map_err(|e| e.to_string()));
+    match res {
+        Ok(t) => {
+            let mut fields = tunnel_fields(&t);
+            fields[6].value = t.private_key.clone();
+            fields[7].value = t.preshared_key.clone();
+            fields[8].value = form.fields[i].value.clone();
+            form.fields.splice(at..at + TUNNEL_FIELDS, fields);
+            form.error = None;
+            form.note = Some(format!(
+                "Réglages lus dans {path}{} : vérifiez puis ↵.",
+                if t.preshared_key.is_empty() {
+                    ""
+                } else {
+                    ", clé pré-partagée comprise"
+                }
+            ));
+        }
+        Err(e) => form.error = Some(e),
+    }
 }
 
 /// Après application des réglages : la clé générée remplace « générer »
@@ -250,7 +294,7 @@ async fn tunnel_screen<B: Backend>(
 ) -> Result<Option<Workspace>> {
     let mut form = Form {
         kind: FormKind::Settings,
-        title: " Réglages du tunnel (coffre local, sans la base) ".into(),
+        title: " Réglages du tunnel (coffre local, sans la base) · F3 importer un .conf ".into(),
         fields: tunnel_fields(&config.tunnel_input()),
         focus: 0,
         error: None,
@@ -345,7 +389,9 @@ async fn setup_screen<B: Backend>(
     fields.push(Field::secret("Confirmation"));
     let mut form = Form {
         kind: FormKind::Settings,
-        title: " Premier lancement · tunnel WireGuard optionnel · F2 tester la connexion ".into(),
+        title:
+            " Premier lancement · tunnel WireGuard optionnel · F2 tester · F3 importer un .conf "
+                .into(),
         fields,
         focus: 0,
         error: None,
@@ -664,6 +710,10 @@ fn form_key(form: &mut Form, k: KeyEvent) -> FormAction {
     match k.code {
         KeyCode::Esc => return FormAction::Cancel,
         KeyCode::Enter => return FormAction::Submit,
+        KeyCode::F(3) => {
+            import_wg_conf(form);
+            return FormAction::Stay;
+        }
         KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % n,
         KeyCode::BackTab | KeyCode::Up => form.focus = (form.focus + n - 1) % n,
         KeyCode::Left if field.choices.is_some() => field.cycle(-1),
