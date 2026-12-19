@@ -374,6 +374,34 @@ async fn delete_key(s: State<'_, GuiState>, id: Id) -> R<()> {
 }
 
 #[tauri::command]
+async fn status_page(s: State<'_, GuiState>) -> R<api::StatusPageView> {
+    s.status_page().await.map_err(e)
+}
+
+#[tauri::command]
+async fn save_status_page(
+    s: State<'_, GuiState>,
+    settings: rackline_core::statut::Settings,
+    hosts: Vec<api::PublicHostView>,
+) -> R<()> {
+    s.save_status_page(settings, hosts).await.map_err(e)
+}
+
+#[tauri::command]
+async fn save_probe(
+    s: State<'_, GuiState>,
+    id: Option<Id>,
+    probe: rackline_core::statut::NewProbe,
+) -> R<rackline_core::statut::Probe> {
+    s.save_probe(id, probe).await.map_err(e)
+}
+
+#[tauri::command]
+async fn delete_probe(s: State<'_, GuiState>, id: Id) -> R<()> {
+    s.delete_probe(id).await.map_err(e)
+}
+
+#[tauri::command]
 async fn settings(s: State<'_, GuiState>) -> R<Settings> {
     s.settings().await.map_err(e)
 }
@@ -440,6 +468,10 @@ fn main() {
             import_key,
             delete_credential,
             delete_key,
+            status_page,
+            save_status_page,
+            save_probe,
+            delete_probe,
             settings,
             save_settings,
         ])

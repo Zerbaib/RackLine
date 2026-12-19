@@ -16,6 +16,7 @@ pub mod model;
 pub mod poste;
 pub mod sftp;
 pub mod ssh;
+pub mod statut;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tree;

@@ -20,7 +20,7 @@ pub const OK: Color = Color::Rgb(110, 210, 120);
 pub const WARN: Color = Color::Rgb(235, 185, 80);
 pub const BAD: Color = Color::Rgb(229, 96, 106);
 
-fn block(title: &str) -> Block<'_> {
+pub(super) fn block(title: &str) -> Block<'_> {
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -69,6 +69,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Mode::Help => draw_help(f),
         Mode::Vault { selected } => draw_vault(f, app, *selected),
         Mode::Journal => draw_journal(f, app),
+        Mode::StatusPage { selected } => super::pagestatut::draw(f, app, *selected),
         _ => {}
     }
 }
@@ -275,6 +276,18 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
         Span::styled("│ ", Style::default().fg(PANEL)),
         Span::styled("◇ coffre ouvert ", Style::default().fg(WARN)),
         Span::styled("│ ", Style::default().fg(PANEL)),
+        Span::styled(
+            if app.public_count > 0 {
+                format!("◉ statut : {} public(s) ", app.public_count)
+            } else {
+                String::new()
+            },
+            Style::default().fg(OK),
+        ),
+        Span::styled(
+            if app.public_count > 0 { "│ " } else { "" },
+            Style::default().fg(PANEL),
+        ),
         Span::styled(
             "? aide  / rechercher  h ce poste  v coffre  S réglages  B sauvegarde  L verrouiller",
             Style::default().fg(MUTED),
@@ -848,7 +861,7 @@ fn draw_bottom(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn centered(area: Rect, w: u16, h: u16) -> Rect {
+pub(super) fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width.saturating_sub(2));
     let h = h.min(area.height.saturating_sub(2));
     Rect {
@@ -1028,6 +1041,7 @@ fn draw_help(f: &mut Frame) {
         ("d", "supprimer"),
         ("[ / ]", "monter / descendre la catégorie"),
         ("v", "coffre : identifiants et clés SSH"),
+        ("P", "page de statut publique : hôtes publiés, sondes web"),
         ("S", "réglages : tunnel WireGuard, verrouillage"),
         ("B", "sauvegarde chiffrée : exporter, restaurer"),
         ("I", "importer des hôtes (~/.ssh/config, mRemoteNG)"),
