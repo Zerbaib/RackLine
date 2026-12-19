@@ -8,6 +8,14 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.9.33 (20/12/2026)
+
+```diff
++) docs - documentation complète de l'API JSON de la page de statut (docs/api-statut.md) : routes, codes de réponse, chaque champ, calcul des états et des incidents, raisons d'échec, exemples de bot en Python et JavaScript;
+~) readme - lien vers la documentation de l'API de statut;
+~) version - 1.9.33;
+```
+
 ## v1.9.31 (19/12/2026)
 
 ```diff
