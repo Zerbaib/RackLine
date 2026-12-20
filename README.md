@@ -577,7 +577,7 @@ Le fichier est écrit avec les droits `0600`. Il ne contient aucun secret en cla
 
 Un `rl serveur` posé sur le LAN, à côté de MariaDB, exposé en HTTPS derrière un reverse proxy. Chaque PC ne connaît que l'adresse du serveur, un identifiant et un mot de passe ; la base, le tunnel WireGuard et les hôtes restent côté serveur. Le mode « base directe » reste disponible pour une installation sur un seul poste.
 
-> En cours : le serveur et son API sont prêts ; le relais SSH et les écrans de connexion de la TUI et de la GUI arrivent dans les prochaines versions.
+> En cours : le serveur, son API et le relais SSH sont prêts ; le mode serveur de la TUI et de la GUI arrive dans les prochaines versions.
 
 ### Lancer le serveur
 
@@ -641,11 +641,23 @@ Tout est sous `/api/v1/`, en JSON. Les routes d'un compte demandent `Authorizati
 | `GET appareils`, `DELETE appareils/{id}` | compte | appareils connectés, révocation |
 | `POST deconnexion` | compte | révoque l'appareil courant |
 | `POST mot-de-passe` `{ ancienne, inscription }` | compte | nouveau mot de passe ; les autres appareils sont déconnectés |
+| `GET relais/{id}` (WebSocket) | compte | connexion TCP vers un hôte du compte (voir ci-dessous) |
 | `POST invitations` `{ heures }` | administrateur | code d'invitation à usage unique |
 | `GET comptes`, `DELETE comptes/{id}` | administrateur | liste, suppression (avec la base du compte) |
 | `GET journal` | administrateur | 200 derniers événements |
 
 « limité » : 20 requêtes par minute et par adresse IP. Les erreurs sont rendues en `{ "erreur": "…" }` avec le code HTTP qui va bien (400, 401, 403, 404, 429) ; une erreur interne ne dit rien de plus que « erreur interne du serveur », le détail va au journal du service.
+
+### Relais SSH
+
+Le poste ne joint pas les hôtes lui-même. Pour chaque hôte, il ouvre un port local (127.0.0.1) ; chaque connexion à ce port part en WebSocket vers `relais/{id}`, et le serveur ouvre la connexion vers l'hôte, en direct ou par son tunnel WireGuard. SSH, SFTP, métriques et commandes groupées s'y connectent comme à l'hôte : le chiffrement SSH reste de bout en bout et la vérification d'empreinte se fait sur le poste, le serveur ne recopie que des octets.
+
+Le relais n'est pas un proxy ouvert :
+
+- seuls les hôtes du compte sont joignables, par leur identifiant, jamais une adresse choisie par le poste ;
+- l'hôte doit parler SSH : le serveur lit sa bannière (`SSH-2.0-…`) avant de relayer quoi que ce soit, ce qui ferme la porte à MariaDB, à un site web ou à tout autre service du réseau ;
+- le serveur refuse de relayer vers lui-même (`127.0.0.0/8`, `::1`) ;
+- chaque relais ouvert est noté au journal.
 
 ### Comptes et chiffrement
 
