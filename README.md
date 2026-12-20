@@ -42,7 +42,7 @@ Workspace Cargo en Rust :
 | Crate | Rôle |
 |---|---|
 | `crates/core` (`rackline-core`) | Modèle, configuration, coffre, comptes et annuaire du serveur RackLine, base, cache hors ligne, arborescence, espace de travail, métriques de ce poste, client SSH, SFTP, métriques des hôtes, tunnel WireGuard, page de statut (sondes, historique, incidents) |
-| `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal, `rl status` et son serveur web (`--serve`) |
+| `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal, `rl status` et son serveur web (`--serve`), le serveur RackLine (`rl serveur`) |
 | `crates/gui` (`rackline-gui`) | Binaire `rackline-gui` : l'interface graphique (Tauri 2, xterm.js) |
 
 ## Installation
@@ -573,11 +573,81 @@ lock_after_minutes = 15
 
 Le fichier est écrit avec les droits `0600`. Il ne contient aucun secret en clair. Tout se règle aussi depuis la TUI (touche `S`).
 
-## Serveur RackLine (en préparation)
+## Serveur RackLine : `rl serveur`
 
-Objectif : un `rl serveur` posé sur le LAN, à côté de MariaDB, exposé en HTTPS derrière un reverse proxy. Chaque PC ne connaît que l'adresse du serveur, un identifiant et un mot de passe ; la base, le tunnel WireGuard et les hôtes restent côté serveur, et les sessions SSH passent par un relais chiffré de bout en bout. Le mode « base directe » actuel reste disponible.
+Un `rl serveur` posé sur le LAN, à côté de MariaDB, exposé en HTTPS derrière un reverse proxy. Chaque PC ne connaît que l'adresse du serveur, un identifiant et un mot de passe ; la base, le tunnel WireGuard et les hôtes restent côté serveur. Le mode « base directe » reste disponible pour une installation sur un seul poste.
 
-Déjà en place dans le cœur (`rackline_core::compte` et `rackline_core::serveur`) :
+> En cours : le serveur et son API sont prêts ; le relais SSH et les écrans de connexion de la TUI et de la GUI arrivent dans les prochaines versions.
+
+### Lancer le serveur
+
+Le serveur reprend la configuration locale habituelle (`config.toml`, créée au premier lancement de `rl`) : accès MariaDB et, s'il est activé, tunnel WireGuard. La base nommée dans `[database]` n'est pas utilisée : l'annuaire vit dans `rackline_serveur` et chaque compte dans sa base `rackline_c_<n>`.
+
+```sh
+rl serveur                          # écoute sur 127.0.0.1:8485, mot de passe maître demandé
+rl serveur --ecoute 127.0.0.1:9000
+sudo rl serveur --installer-service # service systemd rackline-serveur.service
+```
+
+Le service systemd est installé comme celui de la page de statut : mot de passe maître du coffre local confié à systemd en identifiant chiffré, service lancé sous le compte qui a appelé `sudo`.
+
+Au premier lancement, sans aucun compte, le serveur affiche dans son journal un **code d'installation** (`journalctl -u rackline-serveur`). Il est demandé pour créer le compte administrateur : quelqu'un qui tomberait sur le serveur avant vous ne peut pas le prendre.
+
+### Reverse proxy
+
+Caddy (certificat Let's Encrypt automatique) :
+
+```
+rackline.zerbaib.fr {
+    reverse_proxy 127.0.0.1:8485
+}
+```
+
+nginx :
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name rackline.zerbaib.fr;
+    # ssl_certificate … ;
+    location / {
+        proxy_pass http://127.0.0.1:8485;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+    }
+}
+```
+
+L'adresse du client est lue dans `X-Forwarded-For` seulement quand la requête vient du poste lui-même (le reverse proxy) ; Caddy l'ajoute de lui-même.
+
+### API
+
+Tout est sous `/api/v1/`, en JSON. Les routes d'un compte demandent `Authorization: Bearer <jeton d'accès>`.
+
+| Route | Accès | Rôle |
+|---|---|---|
+| `GET sante` | libre | `ok` tant que le service tourne |
+| `GET etat` | libre | `{ version, pret }` : `pret` est faux tant qu'aucun compte n'existe |
+| `POST kdf` `{ login }` | limité | sel et paramètres Argon2id du compte |
+| `POST premier-compte` `{ code, inscription }` | limité | compte administrateur, avec le code d'installation |
+| `POST inscription` `{ code, inscription }` | limité | compte avec une invitation |
+| `POST connexion` `{ login, connexion, appareil }` | limité | jeton de l'appareil, enveloppe de la clé de compte, jeton d'accès (15 min) |
+| `POST session` `{ jeton }` | limité | nouveau jeton d'accès à partir du jeton de l'appareil |
+| `GET moi` | compte | le compte et l'appareil courant |
+| `GET donnees` | compte | toute la base du compte (secrets chiffrés) |
+| `POST operations` `{ op, … }` | compte | une écriture : `creer_hote`, `modifier_hote`, `supprimer_hote`, `creer_categorie`, `creer_identifiant`, `creer_cle_ssh`, `faire_confiance`… |
+| `GET appareils`, `DELETE appareils/{id}` | compte | appareils connectés, révocation |
+| `POST deconnexion` | compte | révoque l'appareil courant |
+| `POST mot-de-passe` `{ ancienne, inscription }` | compte | nouveau mot de passe ; les autres appareils sont déconnectés |
+| `POST invitations` `{ heures }` | administrateur | code d'invitation à usage unique |
+| `GET comptes`, `DELETE comptes/{id}` | administrateur | liste, suppression (avec la base du compte) |
+| `GET journal` | administrateur | 200 derniers événements |
+
+« limité » : 20 requêtes par minute et par adresse IP. Les erreurs sont rendues en `{ "erreur": "…" }` avec le code HTTP qui va bien (400, 401, 403, 404, 429) ; une erreur interne ne dit rien de plus que « erreur interne du serveur », le détail va au journal du service.
+
+### Comptes et chiffrement
 
 - **Comptes** : le mot de passe ne quitte jamais le poste. Le poste dérive une clé maître (Argon2id, 64 Mio, 3 passes), puis deux clés avec HKDF-SHA256 : une clé de connexion, seule envoyée au serveur, qui la hache encore avec Argon2id avant de la comparer en temps constant, et une clé de chiffrement qui reste sur le poste.
 - **Clé de compte** : les secrets d'un compte sont chiffrés par une clé aléatoire de 256 bits, elle-même chiffrée par la clé de chiffrement du poste. Le serveur ne garde que cette enveloppe ; changer de mot de passe ne change qu'elle.

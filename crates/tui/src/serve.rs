@@ -171,7 +171,7 @@ pub fn password_from(
 }
 
 /// Ligne de journal horodatée.
-fn log(msg: impl std::fmt::Display) {
+pub(crate) fn log(msg: impl std::fmt::Display) {
     let t = chrono::Local::now().format("%H:%M:%S");
     println!("{t} {msg}");
 }
