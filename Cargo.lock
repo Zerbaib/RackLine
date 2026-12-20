@@ -4019,7 +4019,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rackline-core"
-version = "1.9.34"
+version = "1.9.35"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -4050,7 +4050,7 @@ dependencies = [
 
 [[package]]
 name = "rackline-gui"
-version = "1.9.34"
+version = "1.9.35"
 dependencies = [
  "anyhow",
  "dirs",
@@ -4065,7 +4065,7 @@ dependencies = [
 
 [[package]]
 name = "rackline-tui"
-version = "1.9.34"
+version = "1.9.35"
 dependencies = [
  "anyhow",
  "axum",

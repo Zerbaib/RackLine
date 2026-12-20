@@ -15,6 +15,7 @@ pub mod import;
 pub mod metrics;
 pub mod model;
 pub mod poste;
+pub mod serveur;
 pub mod sftp;
 pub mod ssh;
 pub mod statut;
