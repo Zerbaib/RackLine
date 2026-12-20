@@ -191,15 +191,28 @@ async fn installation_et_connexion() {
 
     // Jeton d'appareil -> nouveau jeton d'accès.
     let (s, v) = b
-        .post("/api/v1/session", None, json!({ "jeton": jeton }))
+        .post(
+            "/api/v1/session",
+            None,
+            json!({ "jeton": jeton, "connexion": cles.connexion }),
+        )
         .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v["compte"]["login"], "hugo");
     assert!(v["acces"].as_str().unwrap().starts_with("rls_"));
     let (s, _) = b
-        .post("/api/v1/session", None, json!({ "jeton": "rla_faux" }))
+        .post(
+            "/api/v1/session",
+            None,
+            json!({ "jeton": "rla_faux", "connexion": cles.connexion }),
+        )
         .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // Jeton seul : la clé de connexion est exigée.
+    let (s, _) = b
+        .post("/api/v1/session", None, json!({ "jeton": jeton }))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -391,7 +404,7 @@ async fn appareils_et_deconnexion() {
         return;
     };
     let (_, pc) = b.premier_admin().await;
-    let (_, v, _) = b.connecter("hugo", "mot-de-passe-long", "portable").await;
+    let (_, v, cles) = b.connecter("hugo", "mot-de-passe-long", "portable").await;
     let portable = v["acces"].as_str().unwrap().to_owned();
     let portable_id = v["appareil"].as_i64().unwrap();
     let jeton_portable = v["jeton"].as_str().unwrap().to_owned();
@@ -415,7 +428,11 @@ async fn appareils_et_deconnexion() {
     let (s, _) = b.get("/api/v1/moi", Some(&portable)).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     let (s, _) = b
-        .post("/api/v1/session", None, json!({ "jeton": jeton_portable }))
+        .post(
+            "/api/v1/session",
+            None,
+            json!({ "jeton": jeton_portable, "connexion": cles.connexion }),
+        )
         .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     let (s, _) = b
@@ -717,10 +734,7 @@ async fn relais_ssh_de_bout_en_bout() {
     let echo_id = v["resultat"]["id"].as_i64().unwrap();
     let t0 = std::time::Instant::now();
     let e = r.ouvrir(echo_id).await.unwrap_err();
-    assert!(
-        e.to_string().contains("ne parle pas SSH"),
-        "{e}"
-    );
+    assert!(e.to_string().contains("ne parle pas SSH"), "{e}");
     assert!(t0.elapsed() >= DELAI_RELAIS);
     *jeton.write().unwrap() = "rls_faux".into();
     let e = r.ouvrir(id).await.unwrap_err();

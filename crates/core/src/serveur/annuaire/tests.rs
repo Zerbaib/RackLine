@@ -370,3 +370,27 @@ fn noms() {
     assert!(verifier_nom_base(&"a".repeat(49)).is_err());
     assert_eq!(hachage_par_defaut().m_cost, 19 * 1024);
 }
+
+#[tokio::test]
+async fn reprise_avec_jeton_et_mot_de_passe() {
+    let Some(a) = test_annuaire().await else {
+        return;
+    };
+    let (ins, _) = inscription("hugo", "mot-de-passe-long");
+    a.creer_premier_admin(&ins, T0).await.unwrap();
+    let bon = cle_de(&a, "hugo", "mot-de-passe-long").await;
+    let cx = a.connecter("hugo", &bon.connexion, "pc", T0).await.unwrap();
+    let (c, app, env) = a
+        .reprendre(&cx.jeton, &bon.connexion, T0 + 5)
+        .await
+        .unwrap();
+    assert_eq!((c.login.as_str(), app), ("hugo", cx.appareil));
+    assert_eq!(env, cx.enveloppe);
+    // Jeton seul, sans le bon mot de passe : refusé et compté.
+    let faux = cle_de(&a, "hugo", "pas-le-bon-mot").await;
+    assert!(matches!(
+        a.reprendre(&cx.jeton, &faux.connexion, T0).await,
+        Err(Error::BadPassword)
+    ));
+    assert!(a.reprendre("rla_x", &bon.connexion, T0).await.is_err());
+}
