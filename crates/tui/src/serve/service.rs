@@ -1,5 +1,6 @@
-//! `rl status --installer-service` : installe la page de statut comme
-//! service systemd.
+//! `rl status --installer-service` et `rl serveur --installer-service` :
+//! installent la page de statut ou le serveur RackLine comme service
+//! systemd.
 //!
 //! - le mot de passe maître est vérifié avec le coffre local, puis confié
 //!   à systemd sous forme d'identifiant chiffré
@@ -16,12 +17,55 @@ use anyhow::{Context, Result, bail};
 
 use super::CREDENTIAL;
 
-/// Nom de l'unité.
+/// Nom de l'unité de la page de statut.
 pub const UNIT: &str = "rackline-status.service";
+/// Nom de l'unité du serveur RackLine.
+pub const UNIT_SERVEUR: &str = "rackline-serveur.service";
+
+/// Service à installer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Page de statut (`rl status --serve`).
+    Statut,
+    /// Serveur RackLine (`rl serveur`).
+    Serveur,
+}
+
+impl Kind {
+    /// Nom de l'unité systemd.
+    pub fn unit(self) -> &'static str {
+        match self {
+            Kind::Statut => UNIT,
+            Kind::Serveur => UNIT_SERVEUR,
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Kind::Statut => "RackLine : page de statut publique",
+            Kind::Serveur => "RackLine : serveur avec comptes",
+        }
+    }
+
+    fn command(self) -> &'static str {
+        match self {
+            Kind::Statut => "status --serve",
+            Kind::Serveur => "serveur",
+        }
+    }
+
+    fn what(self) -> &'static str {
+        match self {
+            Kind::Statut => "page",
+            Kind::Serveur => "API",
+        }
+    }
+}
 
 /// Ce qu'il faut pour écrire l'unité.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
+    pub kind: Kind,
     /// Compte qui fait tourner le service.
     pub user: String,
     /// Binaire `rl`.
@@ -58,16 +102,16 @@ impl Plan {
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         format!(
-            "# Créé par « rl status --installer-service ».\n\
+            "# Créé par « rl {command} --installer-service ».\n\
              [Unit]\n\
-             Description=RackLine : page de statut publique\n\
+             Description={description}\n\
              After=network-online.target mariadb.service\n\
              Wants=network-online.target\n\
              \n\
              [Service]\n\
              Type=simple\n\
              User={user}\n\
-             ExecStart={exe} status --serve --ecoute {listen} --config {config}\n\
+             ExecStart={exe} {command} --ecoute {listen} --config {config}\n\
              {load}={CREDENTIAL}:{cred}\n\
              Restart=on-failure\n\
              RestartSec=10\n\
@@ -79,6 +123,8 @@ impl Plan {
              \n\
              [Install]\n\
              WantedBy=multi-user.target\n",
+            command = self.kind.command(),
+            description = self.kind.description(),
             user = self.user,
             exe = self.exe.display(),
             listen = self.listen,
@@ -147,7 +193,9 @@ pub fn target_user(
 ) -> Result<(String, PathBuf)> {
     let uid = sys.run("id", &["-u"], None)?;
     if uid.trim() != "0" {
-        bail!("à lancer avec sudo : « sudo rl status --installer-service »");
+        bail!(
+            "à lancer avec sudo : « sudo rl status --installer-service » ou « sudo rl serveur --installer-service »"
+        );
     }
     let user = match sudo_user {
         Some(u) if !u.is_empty() && u != "root" => u,
@@ -193,7 +241,8 @@ pub fn install(sys: &mut impl System, plan: &Plan, password: &str) -> Result<Vec
             cred.display()
         ));
     }
-    let unit = root.join("etc/systemd/system").join(UNIT);
+    let name = plan.kind.unit();
+    let unit = root.join("etc/systemd/system").join(name);
     std::fs::create_dir_all(unit.parent().expect("dossier parent"))?;
     std::fs::write(&unit, plan.unit())?;
     done.push(format!(
@@ -202,9 +251,10 @@ pub fn install(sys: &mut impl System, plan: &Plan, password: &str) -> Result<Vec
         plan.user
     ));
     sys.run("systemctl", &["daemon-reload"], None)?;
-    sys.run("systemctl", &["enable", "--now", UNIT], None)?;
+    sys.run("systemctl", &["enable", "--now", name], None)?;
     done.push(format!(
-        "service démarré, page sur http://{} (journal : journalctl -u {UNIT})",
+        "service démarré, {} sur http://{} (journal : journalctl -u {name})",
+        plan.kind.what(),
         plan.listen
     ));
     Ok(done)

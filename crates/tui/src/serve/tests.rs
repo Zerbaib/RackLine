@@ -193,6 +193,7 @@ fn fake(tag: &str) -> Fake {
 #[test]
 fn systemd_unit() {
     let plan = Plan {
+        kind: service::Kind::Statut,
         user: "hugo".into(),
         exe: "/usr/bin/rl".into(),
         config: "/home/hugo/.config/rackline/config.toml".into(),
@@ -254,6 +255,7 @@ fn target_user_checks() {
 fn install_service() {
     let mut f = fake("svc-install");
     let plan = Plan {
+        kind: service::Kind::Statut,
         user: "hugo".into(),
         exe: "/usr/bin/rl".into(),
         config: "/home/hugo/.config/rackline/config.toml".into(),
@@ -426,4 +428,22 @@ async fn tick_survives_database_loss() {
     // Le serveur démarre même sans base.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     serve(ws, listener, async {}).await.unwrap();
+}
+
+#[test]
+fn unite_du_serveur() {
+    let plan = Plan {
+        kind: service::Kind::Serveur,
+        user: "hugo".into(),
+        exe: "/usr/bin/rl".into(),
+        config: "/home/hugo/.config/rackline/config.toml".into(),
+        listen: "127.0.0.1:8485".into(),
+        encrypted: true,
+    };
+    let u = plan.unit();
+    assert!(u.contains("Description=RackLine : serveur avec comptes\n"));
+    assert!(u.contains("ExecStart=/usr/bin/rl serveur --ecoute 127.0.0.1:8485 --config"));
+    assert!(u.starts_with("# Créé par « rl serveur --installer-service »."));
+    assert_eq!(service::Kind::Serveur.unit(), "rackline-serveur.service");
+    assert_eq!(service::Kind::Statut.unit(), "rackline-status.service");
 }

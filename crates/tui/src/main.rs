@@ -37,6 +37,10 @@ enum Command {
 
 #[derive(Debug, clap::Args)]
 struct ServeurArgs {
+    /// Installe le serveur comme service systemd (avec sudo).
+    #[arg(long)]
+    installer_service: bool,
+
     /// Adresse d'écoute.
     #[arg(long, default_value = serveur::DEFAULT_LISTEN)]
     ecoute: SocketAddr,
@@ -153,6 +157,14 @@ async fn status_serve(path: PathBuf, a: StatusArgs) -> anyhow::Result<()> {
 }
 
 fn status_install(config: Option<PathBuf>, a: StatusArgs) -> anyhow::Result<()> {
+    install_service(serve::service::Kind::Statut, config, a.ecoute)
+}
+
+fn install_service(
+    kind: serve::service::Kind,
+    config: Option<PathBuf>,
+    ecoute: SocketAddr,
+) -> anyhow::Result<()> {
     use serve::service::{self, Plan, RealSystem};
     anyhow::ensure!(
         cfg!(target_os = "linux"),
@@ -164,10 +176,11 @@ fn status_install(config: Option<PathBuf>, a: StatusArgs) -> anyhow::Result<()> 
     let pw = prompt_password()?;
     service::check_password(&config, &pw)?;
     let plan = Plan {
+        kind,
         user,
         exe: std::env::current_exe()?,
         config,
-        listen: a.ecoute.to_string(),
+        listen: ecoute.to_string(),
         encrypted: service::has_systemd_creds(&mut sys),
     };
     for line in service::install(&mut sys, &plan, &pw)? {
@@ -183,6 +196,9 @@ fn main() -> std::process::ExitCode {
         None => rt.block_on(tui::run(
             &args.config.clone().unwrap_or_else(Config::default_path),
         )),
+        Some(Command::Serveur(a)) if a.installer_service => {
+            install_service(serve::service::Kind::Serveur, args.config, a.ecoute)
+        }
         Some(Command::Serveur(a)) => rt.block_on(serveur_run(
             args.config.unwrap_or_else(Config::default_path),
             a,
