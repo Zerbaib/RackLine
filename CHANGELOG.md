@@ -8,6 +8,20 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.9.36 (20/12/2026)
+
+```diff
++) comptes - dérivation sur le poste : Argon2id puis HKDF-SHA256 en une clé de connexion (envoyée au serveur) et une clé de chiffrement (gardée sur le poste);
++) comptes - clé de compte aléatoire chiffrée par la clé du poste : le serveur ne lit aucun secret, changer de mot de passe ne change que l'enveloppe;
++) serveur - annuaire des comptes (base rackline_serveur) : une base MariaDB par compte, au schéma Rackline habituel;
++) serveur - inscription fermée : premier compte administrateur, invitations à usage unique;
++) serveur - appareils : jeton de 30 jours prolongé à chaque usage, révocable, seule son empreinte est gardée;
++) serveur - 5 échecs de connexion bloquent le compte 1 min, puis 2, 4… jusqu'à 24 h ; sel factice pour un identifiant inconnu;
++) serveur - journal des créations de comptes, connexions et révocations;
++) doc - README : serveur RackLine (en préparation), comptes, tables de l'annuaire;
+~) version - 1.9.36;
+```
+
 ## v1.9.33 (20/12/2026)
 
 ```diff
