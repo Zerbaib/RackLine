@@ -1075,4 +1075,125 @@ mod poste {
         c.forcer_acces("rls_perime");
         assert!(c.ping().await.is_err());
     }
+
+    #[tokio::test]
+    async fn base_en_mode_serveur() {
+        use rackline_core::base::Base;
+        let Some(b) = Banc::nouveau().await else {
+            return;
+        };
+        let (url, _stop) = serveur(&b).await;
+        let o = rackline_core::serveur::ClientServeur::connecter(
+            &url,
+            "hugo",
+            "mot-de-passe-long",
+            "pc",
+        )
+        .await
+        .unwrap();
+        let cle = o.cle;
+        let base = Base::Serveur(Arc::new(o.client));
+        assert!(base.directe().is_err());
+        base.ping().await.unwrap();
+        base.migrate().await.unwrap();
+        assert!(base.vault_meta().await.unwrap().is_none());
+
+        // Catégories.
+        let a = base.create_category(None, "A").await.unwrap();
+        let bb = base.create_category(None, "B").await.unwrap();
+        base.rename_category(bb.id, "B2").await.unwrap();
+        base.move_category(bb.id, Some(a.id)).await.unwrap();
+        base.set_category_position(bb.id, 3).await.unwrap();
+        base.shift_category(bb.id, -1).await.unwrap();
+        let lue = base.category(bb.id).await.unwrap();
+        assert_eq!((lue.name.as_str(), lue.parent_id), ("B2", Some(a.id)));
+        assert_eq!(base.categories().await.unwrap().len(), 2);
+
+        // Hôtes.
+        let h = base
+            .create_host(&NewHost {
+                name: "web".into(),
+                address: "10.0.0.1".into(),
+                port: 22,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let h = base
+            .update_host(
+                h.id,
+                &NewHost {
+                    name: "web2".into(),
+                    address: "10.0.0.2".into(),
+                    port: 22,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        base.move_host(h.id, Some(a.id)).await.unwrap();
+        assert_eq!(base.host(h.id).await.unwrap().category_id, Some(a.id));
+        assert_eq!(base.host_by_name("WEB2").await.unwrap().id, h.id);
+        assert!(matches!(
+            base.host_by_name("rien").await,
+            Err(rackline_core::Error::NotFound(_))
+        ));
+        assert_eq!(base.hosts().await.unwrap().len(), 1);
+
+        // Empreintes.
+        base.trust_host_key(h.id, "ssh-ed25519", "SHA256:x")
+            .await
+            .unwrap();
+        assert_eq!(base.known_hosts(h.id).await.unwrap().len(), 1);
+        assert_eq!(base.all_known_hosts().await.unwrap().len(), 1);
+        base.forget_host_keys(h.id).await.unwrap();
+        assert!(base.all_known_hosts().await.unwrap().is_empty());
+
+        // Identifiants et clés SSH, chiffrés ici.
+        let id = base
+            .create_credential(&cle, "root", "root", "pw1")
+            .await
+            .unwrap();
+        base.update_credential_secret(&cle, id, "pw2")
+            .await
+            .unwrap();
+        assert_eq!(
+            &*base.credential(id).await.unwrap().secret(&cle).unwrap(),
+            "pw2"
+        );
+        assert_eq!(base.credentials().await.unwrap().len(), 1);
+        base.delete_credential(id).await.unwrap();
+        let pem = testing::openssh_pem(&testing::ed25519_key());
+        let k = base
+            .create_ssh_key(&cle, "cle", "ssh-ed25519", "AAAA", &pem)
+            .await
+            .unwrap();
+        assert_eq!(base.ssh_key(k).await.unwrap().name, "cle");
+        assert_eq!(base.ssh_key_by_name("CLE").await.unwrap().id, k);
+        assert!(base.ssh_key_by_name("rien").await.is_err());
+        assert_eq!(base.ssh_keys().await.unwrap().len(), 1);
+        base.delete_ssh_key(k).await.unwrap();
+
+        // Réservé à la base directe.
+        assert!(base.wg_profiles().await.unwrap().is_empty());
+        assert!(base.public_hosts().await.unwrap().is_empty());
+        assert!(base.status_settings().await.is_err());
+        assert!(
+            base.save_status_settings(&Default::default())
+                .await
+                .is_err()
+        );
+        assert!(base.set_public_host(h.id, None).await.is_err());
+        assert!(base.probe(1).await.is_err());
+        assert!(base.delete_probe(1).await.is_err());
+        let p = rackline_core::statut::NewProbe::default();
+        assert!(base.create_probe(&p).await.is_err());
+        assert!(base.update_probe(1, &p).await.is_err());
+
+        base.delete_host(h.id).await.unwrap();
+        base.delete_category(bb.id).await.unwrap();
+        base.delete_category(a.id).await.unwrap();
+        assert!(base.categories().await.unwrap().is_empty());
+        base.close().await;
+    }
 }

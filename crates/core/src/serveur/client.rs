@@ -562,4 +562,107 @@ mod tests {
             assert!(verifier_url(ko).is_err(), "{ko}");
         }
     }
+
+    /// Faux serveur HTTP : répond `status` et `corps` à toute requête.
+    async fn faux(status: u16, corps: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).await;
+                let rep = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corps}",
+                    corps.len()
+                );
+                let _ = s.write_all(rep.as_bytes()).await;
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    #[tokio::test]
+    async fn erreurs_du_serveur() {
+        let cas: [(u16, &'static str, fn(&Error) -> bool); 7] = [
+            (502, "", |e| matches!(e, Error::Offline(_))),
+            (503, "", |e| matches!(e, Error::Offline(_))),
+            (500, r#"{"erreur":"erreur interne du serveur"}"#, |e| {
+                matches!(e, Error::Db(_))
+            }),
+            (404, r#"{"erreur":"hôte 3"}"#, |e| {
+                matches!(e, Error::NotFound(_))
+            }),
+            (
+                401,
+                r#"{"erreur":"identifiant ou mot de passe incorrect"}"#,
+                |e| matches!(e, Error::BadPassword),
+            ),
+            (429, r#"{"erreur":"trop d'essais"}"#, |e| {
+                e.to_string().contains("trop d'essais")
+            }),
+            (418, "pas du json", |e| e.to_string().contains("HTTP 418")),
+        ];
+        for (status, corps, attendu) in cas {
+            let url = faux(status, corps).await;
+            let e = etat(&url).await.unwrap_err();
+            assert!(attendu(&e), "{status} : {e:?}");
+        }
+        // Réponse 200 illisible.
+        let url = faux(200, "pas du json").await;
+        assert!(
+            etat(&url)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("réponse du serveur")
+        );
+        // Session impossible : pas de client.
+        let url = faux(401, r#"{"erreur":"identifiant ou mot de passe incorrect"}"#).await;
+        assert!(matches!(
+            ClientServeur::connecter(&url, "hugo", "x", "pc").await,
+            Err(Error::Invalid(_)) | Err(Error::BadPassword)
+        ));
+        assert!(
+            ClientServeur::reprendre(&url, "hugo", "rla_x", "x")
+                .await
+                .is_err()
+        );
+        assert!(
+            creer_premier_compte(
+                "ftp://x",
+                "c",
+                "hugo",
+                "mot-de-passe-long",
+                KdfParams::insecure_for_tests()
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn client_hors_ligne() {
+        let cle = ClesPoste::deriver(
+            b"x",
+            &Kdf::nouveau(KdfParams::insecure_for_tests()).unwrap(),
+        )
+        .unwrap();
+        let c = ClientServeur::hors_ligne(
+            "http://127.0.0.1:9",
+            " Hugo ",
+            "rla_x",
+            cle.connexion.clone(),
+        )
+        .unwrap();
+        assert_eq!(c.compte().login, "hugo");
+        assert_eq!(c.appareil(), 0);
+        assert_eq!(c.url(), "http://127.0.0.1:9");
+        assert_eq!(c.jeton(), "rla_x");
+        assert!(matches!(c.renouveler().await, Err(Error::Offline(_))));
+        assert!(matches!(c.donnees().await, Err(Error::Offline(_))));
+        assert!(
+            ClientServeur::hors_ligne("http://8.8.8.8", "h", "j", cle.connexion.clone()).is_err()
+        );
+    }
 }
