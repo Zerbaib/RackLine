@@ -30,6 +30,9 @@ axum = { version = "0.8", default-features = false, features = ["tokio", "http1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+base64 = "0.22"
+sha2 = "0.11"
+subtle = "2.6"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

@@ -4019,7 +4019,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rackline-core"
-version = "1.9.38"
+version = "1.9.39"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -4050,7 +4050,7 @@ dependencies = [
 
 [[package]]
 name = "rackline-gui"
-version = "1.9.38"
+version = "1.9.39"
 dependencies = [
  "anyhow",
  "dirs",
@@ -4065,10 +4065,11 @@ dependencies = [
 
 [[package]]
 name = "rackline-tui"
-version = "1.9.38"
+version = "1.9.39"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "dirs",
@@ -4076,6 +4077,8 @@ dependencies = [
  "ratatui",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
+ "subtle",
  "tokio",
  "tower",
  "vt100",
