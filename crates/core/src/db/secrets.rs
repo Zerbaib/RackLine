@@ -98,6 +98,17 @@ impl Db {
         password: &str,
     ) -> Result<Id> {
         let s = key.seal_str(password, AAD_CREDENTIAL)?;
+        self.create_credential_sealed(name, username, &s).await
+    }
+
+    /// Enregistre un identifiant dont le mot de passe est déjà chiffré
+    /// (serveur RackLine : le chiffrement est fait sur le poste).
+    pub async fn create_credential_sealed(
+        &self,
+        name: &str,
+        username: &str,
+        s: &Sealed,
+    ) -> Result<Id> {
         Ok(sqlx::query(
             "INSERT INTO credentials (name, username, secret_enc, nonce) VALUES (?, ?, ?, ?)",
         )
@@ -118,6 +129,11 @@ impl Db {
         password: &str,
     ) -> Result<()> {
         let s = key.seal_str(password, AAD_CREDENTIAL)?;
+        self.update_credential_sealed(id, &s).await
+    }
+
+    /// Remplace le mot de passe chiffré d'un identifiant.
+    pub async fn update_credential_sealed(&self, id: Id, s: &Sealed) -> Result<()> {
         sqlx::query("UPDATE credentials SET secret_enc = ?, nonce = ? WHERE id = ?")
             .bind(&s.ciphertext)
             .bind(&s.nonce)
@@ -186,6 +202,18 @@ impl Db {
         private_key: &str,
     ) -> Result<Id> {
         let s = key.seal_str(private_key, AAD_SSH_KEY)?;
+        self.create_ssh_key_sealed(name, key_type, public_key, &s)
+            .await
+    }
+
+    /// Enregistre une clé SSH dont la partie privée est déjà chiffrée.
+    pub async fn create_ssh_key_sealed(
+        &self,
+        name: &str,
+        key_type: &str,
+        public_key: &str,
+        s: &Sealed,
+    ) -> Result<Id> {
         Ok(sqlx::query(
             "INSERT INTO ssh_keys (name, key_type, public_key, private_key_enc, nonce) VALUES (?, ?, ?, ?, ?)",
         )
