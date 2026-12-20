@@ -617,15 +617,7 @@ impl Workspace {
 /// Monte le tunnel s'il est activé, puis se connecte à MariaDB (à travers
 /// le tunnel si son adresse est dans AllowedIPs).
 async fn connect(config: &Config, local: &MasterKey) -> Result<(Result<Db>, Option<Tunnel>)> {
-    let tunnel = if config.tunnel.enabled {
-        let key = config.wg_private_key(local)?;
-        let psk = config.wg_preshared_key(local)?;
-        let settings =
-            Settings::from_config(&config.tunnel, &key, psk.as_deref().map(String::as_str)).await?;
-        Some(Tunnel::start(settings).await?)
-    } else {
-        None
-    };
+    let tunnel = mount_tunnel(config, local).await?;
     let d = &config.database;
     let password = config.db_password(local)?;
     let (host, port) = route(tunnel.as_ref(), &d.host, d.port).await?;
@@ -737,7 +729,23 @@ fn short_reason(raw: &str) -> String {
 /// Adresse à utiliser pour joindre `address:port` : un port local relayé
 /// par le tunnel si l'adresse est dans AllowedIPs, sinon l'adresse telle
 /// quelle (connexion directe).
-async fn route(tunnel: Option<&Tunnel>, address: &str, port: u16) -> Result<(String, u16)> {
+/// Monte le tunnel WireGuard s'il est activé dans la configuration.
+pub(crate) async fn mount_tunnel(config: &Config, local: &MasterKey) -> Result<Option<Tunnel>> {
+    if !config.tunnel.enabled {
+        return Ok(None);
+    }
+    let key = config.wg_private_key(local)?;
+    let psk = config.wg_preshared_key(local)?;
+    let settings =
+        Settings::from_config(&config.tunnel, &key, psk.as_deref().map(String::as_str)).await?;
+    Ok(Some(Tunnel::start(settings).await?))
+}
+
+pub(crate) async fn route(
+    tunnel: Option<&Tunnel>,
+    address: &str,
+    port: u16,
+) -> Result<(String, u16)> {
     let Some(t) = tunnel else {
         return Ok((address.to_owned(), port));
     };

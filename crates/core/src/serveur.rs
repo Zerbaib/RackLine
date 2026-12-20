@@ -8,6 +8,8 @@
 
 pub mod annuaire;
 pub mod operation;
+pub mod socle;
 
 pub use annuaire::{Annuaire, Appareil, Compte, Connexion, Evenement};
 pub use operation::Operation;
+pub use socle::Socle;
