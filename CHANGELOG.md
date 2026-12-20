@@ -8,6 +8,22 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.9.41 (20/12/2026)
+
+```diff
++) serveur - rl serveur : API JSON sous /api/v1, à placer derrière un reverse proxy HTTPS (127.0.0.1:8485 par défaut);
++) serveur - code d'installation affiché au premier lancement, exigé pour créer le compte administrateur;
++) serveur - connexion d'un appareil, jeton d'accès de 15 min renouvelé avec le jeton de l'appareil, déconnexion, révocation;
++) serveur - base du compte servie entière (secrets chiffrés) et écritures une à une (hôtes, catégories, identifiants, clés SSH, empreintes);
++) serveur - administration : invitations, liste et suppression des comptes, journal;
++) serveur - 20 requêtes par minute et par adresse sur les routes d'authentification (X-Forwarded-For lu derrière le proxy local);
++) serveur - rl serveur --installer-service : service systemd rackline-serveur.service, mot de passe maître en identifiant chiffré;
++) cœur - le serveur reprend la configuration locale : accès MariaDB et tunnel WireGuard du coffre local;
+~) cœur - identifiants et clés SSH enregistrables déjà chiffrés (le serveur ne les déchiffre jamais);
++) doc - README : lancer le serveur, reverse proxy (Caddy, nginx), API;
+~) version - 1.9.41;
+```
+
 ## v1.9.36 (20/12/2026)
 
 ```diff
