@@ -596,3 +596,166 @@ async fn service_reel() {
     tx.send(()).unwrap();
     tache.await.unwrap().unwrap();
 }
+
+/// Serveur réel sur un port local, pour le relais (WebSocket).
+async fn servir_local(b: &Banc) -> (u16, tokio::sync::oneshot::Sender<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(servir(b.etat.clone(), listener, async {
+        let _ = rx.await;
+    }));
+    (port, tx)
+}
+
+#[tokio::test]
+async fn relais_ssh_de_bout_en_bout() {
+    use rackline_core::serveur::Relais;
+    use rackline_core::ssh::{Auth, Target};
+    let Some(b) = Banc::nouveau().await else {
+        return;
+    };
+    let (_, acces) = b.premier_admin().await;
+    let ssh = testing::ssh_server().await;
+    let hote = NewHost {
+        name: "srv".into(),
+        address: "127.0.0.1".into(),
+        port: ssh.port,
+        kind: HostKind::Linux,
+        ..Default::default()
+    };
+    let (_, v) = b
+        .post(
+            "/api/v1/operations",
+            Some(&acces),
+            json!({ "op": "creer_hote", "hote": hote }),
+        )
+        .await;
+    let id = v["resultat"]["id"].as_i64().unwrap();
+    let (port, stop) = servir_local(&b).await;
+    let jeton_refus = Arc::new(std::sync::RwLock::new(acces.clone()));
+    let refus = Relais::nouveau(&format!("http://127.0.0.1:{port}"), jeton_refus).unwrap();
+    // Par défaut, le serveur ne relaie pas vers lui-même.
+    let e = refus.ouvrir(id).await.unwrap_err();
+    assert!(e.to_string().contains("refusé par le serveur"), "{e}");
+    for (adresse, attendu) in [
+        ("localhost", true),
+        ("0.0.0.0", true),
+        ("192.0.2.1", false),
+        ("nom.invalide.", false),
+    ] {
+        assert_eq!(
+            b.etat.verifier_cible(adresse, 22).await.is_err(),
+            attendu,
+            "{adresse}"
+        );
+    }
+    b.etat.autoriser_relais_local();
+
+    let jeton = Arc::new(std::sync::RwLock::new(acces.clone()));
+    let r = Arc::new(Relais::nouveau(&format!("http://127.0.0.1:{port}"), jeton.clone()).unwrap());
+    let local = r.port(id).await.unwrap();
+    let cible = Target {
+        address: "127.0.0.1".into(),
+        port: local,
+        user: testing::SSH_USER.into(),
+        auth: vec![Auth::Password(zeroize::Zeroizing::new("secret".into()))],
+    };
+    let (sortie, cle) = rackline_core::ssh::exec(&cible, &[], "echo par le relais")
+        .await
+        .unwrap();
+    assert_eq!(sortie.trim(), "par le relais");
+    assert_eq!(cle, ssh.host_key);
+    let (_, j) = b.get("/api/v1/journal", Some(&acces)).await;
+    assert!(
+        j.as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["evenement"] == "relais" && e["detail"] == "srv")
+    );
+
+    // Hôte inconnu, hôte injoignable, session absente.
+    let e = r.ouvrir(9999).await.unwrap_err();
+    assert!(e.to_string().contains("hôte inconnu"), "{e}");
+    let mort = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mort_port = mort.local_addr().unwrap().port();
+    drop(mort);
+    let injoignable = NewHost {
+        name: "mort".into(),
+        address: "127.0.0.1".into(),
+        port: mort_port,
+        ..Default::default()
+    };
+    let (_, v) = b
+        .post(
+            "/api/v1/operations",
+            Some(&acces),
+            json!({ "op": "creer_hote", "hote": injoignable }),
+        )
+        .await;
+    let mort_id = v["resultat"]["id"].as_i64().unwrap();
+    let e = r.ouvrir(mort_id).await.unwrap_err();
+    assert!(
+        e.to_string().contains("injoignable depuis le serveur"),
+        "{e}"
+    );
+    // Un service qui ne parle pas SSH (ici un écho muet) : refusé.
+    let echo = testing::echo_server().await;
+    let pas_ssh = NewHost {
+        name: "echo".into(),
+        address: "127.0.0.1".into(),
+        port: echo.port(),
+        ..Default::default()
+    };
+    let (_, v) = b
+        .post(
+            "/api/v1/operations",
+            Some(&acces),
+            json!({ "op": "creer_hote", "hote": pas_ssh }),
+        )
+        .await;
+    let echo_id = v["resultat"]["id"].as_i64().unwrap();
+    let t0 = std::time::Instant::now();
+    let e = r.ouvrir(echo_id).await.unwrap_err();
+    assert!(
+        e.to_string().contains("ne parle pas SSH"),
+        "{e}"
+    );
+    assert!(t0.elapsed() >= DELAI_RELAIS);
+    *jeton.write().unwrap() = "rls_faux".into();
+    let e = r.ouvrir(id).await.unwrap_err();
+    assert!(e.to_string().contains("session expirée"), "{e}");
+    stop.send(()).unwrap();
+}
+
+#[tokio::test]
+async fn banniere() {
+    use tokio::io::AsyncWriteExt;
+    async fn essai(envoi: &'static [u8], fermer: bool) -> Option<Vec<u8>> {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            s.write_all(envoi).await.unwrap();
+            if !fermer {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        });
+        let tcp = tokio::net::TcpStream::connect(a).await.unwrap();
+        banniere_ssh(tcp).await.map(|(_, b)| b)
+    }
+    assert_eq!(
+        essai(b"SSH-2.0-ROSSSH\r\n", false).await.unwrap(),
+        b"SSH-2.0-ROSSSH\r\n"
+    );
+    // MariaDB, HTTP, ligne trop longue, fermeture : refusés.
+    assert!(essai(b"\x4a\x00\x00\x00\x0a11.4", true).await.is_none());
+    assert!(essai(b"HTTP/1.1 400", true).await.is_none());
+    assert!(essai(b"SSH-", true).await.is_none());
+    let long: &'static [u8] = Box::leak(
+        format!("SSH-{}", "x".repeat(300))
+            .into_bytes()
+            .into_boxed_slice(),
+    );
+    assert!(essai(long, false).await.is_none());
+}

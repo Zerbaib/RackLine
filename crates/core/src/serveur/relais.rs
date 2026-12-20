@@ -114,6 +114,7 @@ impl Relais {
             Ok((ws, _)) => Ok(ws),
             Err(tungstenite::Error::Http(r)) => Err(Error::Ssh(match r.status().as_u16() {
                 401 => "relais refusé : session expirée".to_owned(),
+                403 => "relais refusé par le serveur (hôte interdit ou qui ne parle pas SSH)".to_owned(),
                 404 => "relais : hôte inconnu du serveur".to_owned(),
                 502 => "relais : hôte injoignable depuis le serveur".to_owned(),
                 s => format!("relais refusé (HTTP {s})"),
@@ -205,6 +206,7 @@ mod tests {
                             (Some("Bearer bon"), "/api/v1/relais/1") => return Ok(rep),
                             (Some("Bearer bon"), "/api/v1/relais/2") => 502,
                             (Some("Bearer bon"), "/api/v1/relais/3") => 418,
+                            (Some("Bearer bon"), "/api/v1/relais/4") => 403,
                             (Some("Bearer bon"), _) => 404,
                             _ => 401,
                         };
@@ -256,6 +258,7 @@ mod tests {
         let msg = |e: Error| e.to_string();
         assert!(msg(r.ouvrir(2).await.unwrap_err()).contains("injoignable depuis le serveur"));
         assert!(msg(r.ouvrir(3).await.unwrap_err()).contains("HTTP 418"));
+        assert!(msg(r.ouvrir(4).await.unwrap_err()).contains("refusé par le serveur"));
         assert!(msg(r.ouvrir(9).await.unwrap_err()).contains("hôte inconnu"));
         *jeton.write().unwrap() = "mauvais".into();
         assert!(msg(r.ouvrir(1).await.unwrap_err()).contains("session expirée"));

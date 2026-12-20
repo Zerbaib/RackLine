@@ -20,6 +20,7 @@
 //! | `GET moi`, `GET donnees`, `POST operations` | compte | le compte, sa base, ses écritures |
 //! | `GET appareils`, `DELETE appareils/{id}`, `POST deconnexion` | compte | appareils |
 //! | `POST mot-de-passe` | compte | changement de mot de passe |
+//! | `GET relais/{id}` (WebSocket) | compte | connexion TCP vers un hôte du compte |
 //! | `POST invitations`, `GET comptes`, `DELETE comptes/{id}`, `GET journal` | administrateur | gestion |
 //!
 //! « limité » : 20 requêtes par minute et par adresse IP. L'adresse est
@@ -33,6 +34,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use axum::Router;
 use axum::body::Bytes;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, FromRequestParts, Path as UrlPath, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -57,6 +59,10 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:8485";
 pub const VALIDITE_ACCES: i64 = 15 * 60;
 /// Requêtes « limitées » permises par minute et par adresse.
 pub const LIMITE_PAR_MINUTE: u32 = 20;
+/// Délai pour joindre un hôte relayé.
+pub const DELAI_RELAIS: std::time::Duration = std::time::Duration::from_secs(10);
+/// Taille des morceaux lus côté TCP.
+const MORCEAU: usize = 16 * 1024;
 /// Préfixe des jetons d'accès.
 const PREFIXE_ACCES: &str = "rls_";
 
@@ -82,6 +88,10 @@ pub struct Etat {
     installation: Mutex<Option<String>>,
     limites: Mutex<HashMap<IpAddr, (i64, u32)>>,
     bases: AsyncMutex<HashMap<Id, Db>>,
+    /// Le relais peut-il joindre le serveur lui-même (127.0.0.0/8, ::1) ?
+    /// Non par défaut : un compte ne doit pas atteindre MariaDB ou un
+    /// autre service local du serveur en se créant un hôte `127.0.0.1`.
+    relais_local: std::sync::atomic::AtomicBool,
 }
 
 impl Etat {
@@ -100,7 +110,36 @@ impl Etat {
             installation: Mutex::new(installation),
             limites: Mutex::new(HashMap::new()),
             bases: AsyncMutex::new(HashMap::new()),
+            relais_local: std::sync::atomic::AtomicBool::new(false),
         }))
+    }
+
+    /// Autorise le relais vers le serveur lui-même (tests).
+    #[cfg(test)]
+    pub fn autoriser_relais_local(&self) {
+        self.relais_local
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Refuse un hôte qui désigne le serveur lui-même.
+    async fn verifier_cible(&self, adresse: &str, port: u16) -> Result<(), Response> {
+        if self.relais_local.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
+        let ips: Vec<IpAddr> = match adresse.parse::<IpAddr>() {
+            Ok(ip) => vec![ip],
+            Err(_) => tokio::net::lookup_host((adresse, port))
+                .await
+                .map(|a| a.map(|s| s.ip()).collect())
+                .unwrap_or_default(),
+        };
+        if ips.iter().any(|ip| ip.is_loopback() || ip.is_unspecified()) {
+            return Err(erreur(
+                StatusCode::FORBIDDEN,
+                "relais refusé vers le serveur lui-même",
+            ));
+        }
+        Ok(())
     }
 
     /// Code d'installation en attente, s'il y en a un.
@@ -196,6 +235,7 @@ pub fn router(etat: Arc<Etat>) -> Router {
         .route("/appareils/{id}", delete(revoquer))
         .route("/deconnexion", post(deconnexion))
         .route("/mot-de-passe", post(mot_de_passe))
+        .route("/relais/{id}", get(relais))
         .route("/invitations", post(invitations))
         .route("/comptes", get(comptes))
         .route("/comptes/{id}", delete(supprimer_compte))
@@ -579,6 +619,125 @@ async fn mot_de_passe(State(etat): State<Arc<Etat>>, s: Session, b: Bytes) -> Re
     );
     etat.oublier_compte(s.compte, Some(s.appareil));
     ok(Value::Null)
+}
+
+// ---------- relais ----------
+
+/// Ouvre la connexion TCP vers l'hôte (par le tunnel s'il y mène), puis
+/// passe en WebSocket. Seuls les hôtes du compte sont joignables, par leur
+/// identifiant : jamais une adresse choisie par le poste. Et seulement
+/// s'ils parlent SSH : la bannière `SSH-…` de l'hôte est lue avant tout,
+/// ce qui ferme le relais à MariaDB, à un site web ou à tout autre service
+/// du réseau.
+async fn relais(
+    State(etat): State<Arc<Etat>>,
+    s: Session,
+    UrlPath(id): UrlPath<Id>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let db = coeur!(etat.base(s.compte).await);
+    let hote = coeur!(db.host(id).await);
+    essai!(etat.verifier_cible(&hote.address, hote.port).await);
+    let (adresse, port) = coeur!(etat.socle.joindre(&hote.address, hote.port).await);
+    let tcp = match tokio::time::timeout(
+        DELAI_RELAIS,
+        tokio::net::TcpStream::connect((adresse.as_str(), port)),
+    )
+    .await
+    {
+        Ok(Ok(t)) => t,
+        _ => {
+            return erreur(
+                StatusCode::BAD_GATEWAY,
+                "hôte injoignable depuis le serveur",
+            );
+        }
+    };
+    let (tcp, banniere) = match tokio::time::timeout(DELAI_RELAIS, banniere_ssh(tcp)).await {
+        Ok(Some(v)) => v,
+        _ => {
+            return erreur(
+                StatusCode::FORBIDDEN,
+                "relais refusé : l'hôte ne parle pas SSH",
+            );
+        }
+    };
+    let _ = etat
+        .socle
+        .annuaire
+        .noter(Some(s.compte), "relais", &hote.name, etat.maintenant())
+        .await;
+    ws.on_upgrade(move |socket| pont(socket, tcp, banniere))
+}
+
+/// Lit ce que l'hôte envoie en premier, jusqu'à la fin de la bannière SSH
+/// (`SSH-2.0-…\r\n`, 255 octets au plus). Rien si ce n'est pas du SSH.
+async fn banniere_ssh(mut tcp: tokio::net::TcpStream) -> Option<(tokio::net::TcpStream, Vec<u8>)> {
+    use tokio::io::AsyncReadExt;
+    let mut lu = Vec::new();
+    let mut buf = [0u8; 256];
+    loop {
+        let n = tcp.read(&mut buf).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        lu.extend_from_slice(&buf[..n]);
+        // RFC 4253 : des lignes peuvent précéder la bannière ; on s'en
+        // tient à la première ligne, qui doit être la bannière.
+        if !b"SSH-".starts_with(&lu[..lu.len().min(4)]) {
+            return None;
+        }
+        if lu.contains(&b'\n') {
+            return Some((tcp, lu));
+        }
+        if lu.len() > 255 {
+            return None;
+        }
+    }
+}
+
+/// Recopie les octets entre la WebSocket du poste et l'hôte ; `debut`
+/// (la bannière déjà lue) part en premier.
+async fn pont(ws: WebSocket, tcp: tokio::net::TcpStream, debut: Vec<u8>) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut ws_tx, mut ws_rx) = ws.split();
+    let (mut lire, mut ecrire) = tcp.into_split();
+    let montant = async {
+        if ws_tx.send(Message::Binary(debut.into())).await.is_err() {
+            return;
+        }
+        let mut buf = vec![0u8; MORCEAU];
+        while let Ok(n) = lire.read(&mut buf).await {
+            if n == 0
+                || ws_tx
+                    .send(Message::Binary(buf[..n].to_vec().into()))
+                    .await
+                    .is_err()
+            {
+                break;
+            }
+        }
+        let _ = ws_tx.send(Message::Close(None)).await;
+    };
+    let descendant = async {
+        while let Some(Ok(m)) = ws_rx.next().await {
+            match m {
+                Message::Binary(b) => {
+                    if ecrire.write_all(&b).await.is_err() {
+                        break;
+                    }
+                }
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        let _ = ecrire.shutdown().await;
+    };
+    tokio::select! {
+        _ = montant => {}
+        _ = descendant => {}
+    }
 }
 
 // ---------- administration ----------
