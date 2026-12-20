@@ -8,6 +8,17 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.9.44 (20/12/2026)
+
+```diff
++) serveur - relais : /api/v1/relais/{id} en WebSocket ouvre la connexion TCP vers un hôte du compte, en direct ou par le tunnel du serveur;
++) serveur - relais réservé aux hôtes qui parlent SSH (bannière lue avant tout) et jamais vers le serveur lui-même;
++) serveur - chaque relais ouvert est noté au journal;
++) cœur - relais côté poste : un port local par hôte, relié au serveur ; SSH, SFTP, métriques et commandes groupées passent par lui, chiffrés de bout en bout;
++) doc - README : relais SSH;
+~) version - 1.9.44;
+```
+
 ## v1.9.41 (20/12/2026)
 
 ```diff
