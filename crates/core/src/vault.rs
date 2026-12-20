@@ -89,6 +89,22 @@ impl MasterKey {
         self.0
     }
 
+    /// Clé tirée de 32 octets déjà secrets (clé de compte, sortie HKDF).
+    pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Nouvelle clé aléatoire (clé de compte du serveur RackLine).
+    pub fn random() -> Result<Self> {
+        Ok(Self(random_bytes::<KEY_LEN>()?))
+    }
+
+    /// Octets de la clé, pour la dérivation (HKDF) et l'enveloppe de la
+    /// clé de compte. Ne jamais les journaliser.
+    pub(crate) fn as_bytes(&self) -> &[u8; KEY_LEN] {
+        &self.0
+    }
+
     fn cipher(&self) -> XChaCha20Poly1305 {
         XChaCha20Poly1305::new_from_slice(&self.0).expect("clé de 32 octets")
     }
@@ -300,7 +316,7 @@ pub fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     Ok(b)
 }
 
-mod hex_bytes {
+pub(crate) mod hex_bytes {
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {

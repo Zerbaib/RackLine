@@ -22,6 +22,10 @@ chacha20poly1305 = "0.11.0"
 zeroize = { version = "1.9.2", features = ["derive"] }
 hex = "0.4.3"
 getrandom = "0.4.4"
+hkdf = "0.13"
+hmac = "0.13"
+sha2 = "0.11"
+subtle = "2.6"
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network", "component"] }
 # Chiffrements et échanges de clés anciens compris (AES CTR/GCM/CBC, HMAC-SHA1,
 # Diffie-Hellman, ECDH) : routeurs et équipements qui ne proposent pas
