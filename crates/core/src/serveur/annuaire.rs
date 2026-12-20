@@ -45,7 +45,7 @@ const PREFIXE_JETON: &str = "rla_";
 const NOM_APPAREIL_MAX: usize = 128;
 
 /// Compte du serveur.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Compte {
     pub id: Id,
     pub login: String,
@@ -56,7 +56,7 @@ pub struct Compte {
 }
 
 /// Appareil connecté à un compte.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Appareil {
     pub id: Id,
     pub nom: String,
@@ -77,7 +77,7 @@ pub struct Connexion {
 }
 
 /// Ligne du journal.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Evenement {
     pub quand: i64,
     pub compte: Option<Id>,

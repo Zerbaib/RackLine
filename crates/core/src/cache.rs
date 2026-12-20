@@ -76,6 +76,18 @@ impl Snapshot {
         })
     }
 
+    /// Lit toute la base, directe ou celle du compte sur le serveur.
+    pub async fn take_base(base: &crate::base::Base) -> Result<Self> {
+        match base {
+            crate::base::Base::Directe(db) => Self::take(db).await,
+            crate::base::Base::Serveur(c) => {
+                let mut s = c.donnees().await?;
+                s.taken = now();
+                Ok(s)
+            }
+        }
+    }
+
     /// Fichier du cache, à côté de la configuration.
     pub fn path(config_path: &Path) -> PathBuf {
         config_path.with_file_name("cache.rlc")

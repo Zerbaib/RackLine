@@ -222,7 +222,7 @@ async fn sauvegarde_et_restauration() {
     let dst = workspace("bak-dst", "maitre-b").await.unwrap();
 
     // Source : 2 catégories imbriquées, 3 hôtes, un de chaque secret.
-    let db = &src.db;
+    let db = src.db.directe().unwrap();
     let homelab = db.create_category(None, "Homelab").await.unwrap();
     let pve = db
         .create_category(Some(homelab.id), "Proxmox")

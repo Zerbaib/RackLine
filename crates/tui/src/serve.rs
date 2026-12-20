@@ -191,13 +191,20 @@ pub async fn tick(engine: &mut Engine, ws: &Workspace, shared: &Shared, first: &
     if let Err(e) = engine.load(ws).await {
         log(format!("configuration non relue : {e}"));
     }
+    let db = match ws.db.directe() {
+        Ok(db) => db,
+        Err(e) => {
+            log(e);
+            return;
+        }
+    };
     if *first {
-        match engine.resume(&ws.db, now()).await {
+        match engine.resume(db, now()).await {
             Ok(()) => *first = false,
             Err(e) => log(format!("incidents ouverts non repris : {e}")),
         }
     }
-    match engine.round(&ws.db, now()).await {
+    match engine.round(db, now()).await {
         Ok(changes) => {
             for (name, t) in &changes {
                 log(describe(name, t));
@@ -205,7 +212,7 @@ pub async fn tick(engine: &mut Engine, ws: &Workspace, shared: &Shared, first: &
         }
         Err(e) => log(format!("relevé non enregistré : {e}")),
     }
-    match engine.report(&ws.db, now()).await {
+    match engine.report(db, now()).await {
         Ok(r) => *shared.write().await = Some(r),
         Err(e) => log(format!("rapport non mis à jour : {e}")),
     }
