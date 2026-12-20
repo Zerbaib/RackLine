@@ -41,7 +41,7 @@ Workspace Cargo en Rust :
 
 | Crate | Rôle |
 |---|---|
-| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, cache hors ligne, arborescence, espace de travail, métriques de ce poste, client SSH, SFTP, métriques des hôtes, tunnel WireGuard, page de statut (sondes, historique, incidents) |
+| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, comptes et annuaire du serveur RackLine, base, cache hors ligne, arborescence, espace de travail, métriques de ce poste, client SSH, SFTP, métriques des hôtes, tunnel WireGuard, page de statut (sondes, historique, incidents) |
 | `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal, `rl status` et son serveur web (`--serve`) |
 | `crates/gui` (`rackline-gui`) | Binaire `rackline-gui` : l'interface graphique (Tauri 2, xterm.js) |
 
@@ -572,6 +572,34 @@ lock_after_minutes = 15
 ```
 
 Le fichier est écrit avec les droits `0600`. Il ne contient aucun secret en clair. Tout se règle aussi depuis la TUI (touche `S`).
+
+## Serveur RackLine (en préparation)
+
+Objectif : un `rl serveur` posé sur le LAN, à côté de MariaDB, exposé en HTTPS derrière un reverse proxy. Chaque PC ne connaît que l'adresse du serveur, un identifiant et un mot de passe ; la base, le tunnel WireGuard et les hôtes restent côté serveur, et les sessions SSH passent par un relais chiffré de bout en bout. Le mode « base directe » actuel reste disponible.
+
+Déjà en place dans le cœur (`rackline_core::compte` et `rackline_core::serveur`) :
+
+- **Comptes** : le mot de passe ne quitte jamais le poste. Le poste dérive une clé maître (Argon2id, 64 Mio, 3 passes), puis deux clés avec HKDF-SHA256 : une clé de connexion, seule envoyée au serveur, qui la hache encore avec Argon2id avant de la comparer en temps constant, et une clé de chiffrement qui reste sur le poste.
+- **Clé de compte** : les secrets d'un compte sont chiffrés par une clé aléatoire de 256 bits, elle-même chiffrée par la clé de chiffrement du poste. Le serveur ne garde que cette enveloppe ; changer de mot de passe ne change qu'elle.
+- **Une base par compte** : chaque compte a sa base MariaDB (`rackline_c_<n>`) au schéma Rackline habituel. L'annuaire (`rackline_serveur`) ne garde que de quoi authentifier : comptes, appareils, invitations, journal.
+- **Inscription fermée** : le premier compte est administrateur ; les suivants s'inscrivent avec une invitation à usage unique (1 heure à 30 jours).
+- **Appareils** : chaque connexion enregistre l'appareil et lui remet un jeton, valable 30 jours et prolongé à chaque usage, révocable. L'annuaire n'en garde que l'empreinte SHA-256.
+- **Essais limités** : 5 échecs de suite bloquent le compte 1 minute, puis 2, 4… jusqu'à 24 heures. Un identifiant inconnu reçoit un sel factice mais stable : on ne peut pas deviner quels comptes existent.
+
+L'utilisateur MariaDB du serveur doit pouvoir créer des bases :
+
+```sql
+CREATE USER 'rackline'@'localhost' IDENTIFIED BY 'un-mot-de-passe-solide';
+GRANT ALL PRIVILEGES ON `rackline\_%`.* TO 'rackline'@'localhost';
+```
+
+| Table de l'annuaire | Contenu |
+|---|---|
+| `serveur_reglages` | Secret du serveur (sels factices) |
+| `comptes` | Identifiant, sel et paramètres Argon2id du poste, hachage de la clé de connexion, clé de compte **chiffrée**, administrateur, base, essais |
+| `appareils` | Nom, empreinte du jeton, première et dernière connexion, expiration |
+| `invitations` | Empreinte du code, auteur, expiration |
+| `journal` | Créations de comptes, connexions réussies et refusées, révocations |
 
 ## Base MariaDB
 

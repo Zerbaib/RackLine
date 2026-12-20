@@ -51,6 +51,25 @@ pub async fn test_db() -> Option<Db> {
     )
 }
 
+/// Annuaire jetable du serveur RackLine (Argon2 allégé), avec un préfixe
+/// de bases de comptes qui lui est propre.
+pub async fn test_annuaire() -> Option<crate::serveur::Annuaire> {
+    let url = server_url()?;
+    let opts: sqlx::mysql::MySqlConnectOptions = url.parse().expect("URL de test");
+    let id = hex::encode(crate::vault::random_bytes::<6>().ok()?);
+    let annuaire = crate::serveur::Annuaire::ouvrir(
+        opts,
+        &format!("rackline_t_{id}"),
+        &format!("rackline_t_{id}_c"),
+    )
+    .await
+    .expect("annuaire de test");
+    Some(annuaire.avec_parametres(
+        KdfParams::insecure_for_tests(),
+        KdfParams::insecure_for_tests(),
+    ))
+}
+
 /// Éléments d'une URL `mysql://utilisateur:motdepasse@hôte:port`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ServerParts {

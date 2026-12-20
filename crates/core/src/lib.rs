@@ -7,6 +7,7 @@
 pub mod backup;
 pub mod batch;
 pub mod cache;
+pub mod compte;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -14,6 +15,7 @@ pub mod import;
 pub mod metrics;
 pub mod model;
 pub mod poste;
+pub mod serveur;
 pub mod sftp;
 pub mod ssh;
 pub mod statut;

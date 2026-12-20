@@ -49,6 +49,17 @@ impl Db {
         Ok(db)
     }
 
+    /// Se connecte avec des options déjà prêtes (bases de comptes du
+    /// serveur RackLine) et applique les migrations.
+    pub async fn connect_with(opts: MySqlConnectOptions) -> Result<Self> {
+        let pool = Self::options()
+            .connect_with(opts.charset("utf8mb4"))
+            .await?;
+        let db = Self { pool };
+        db.migrate().await?;
+        Ok(db)
+    }
+
     /// Prépare la connexion sans joindre la base (lancement hors ligne) :
     /// elle sera ouverte à la première requête.
     pub fn lazy(host: &str, port: u16, user: &str, password: &str, name: &str) -> Self {
