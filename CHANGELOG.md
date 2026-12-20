@@ -8,6 +8,22 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.9.49 (20/12/2026)
+
+```diff
++) cœur - mode serveur : section [serveur] du fichier local (adresse, identifiant, appareil) ; ni base ni tunnel à régler sur le poste;
++) cœur - première connexion d'un poste à un compte : l'appareil est enregistré, son jeton gardé chiffré avec la clé de compte;
++) cœur - déverrouillage avec le seul mot de passe du compte, même sans réseau (cache chiffré, 30 min, lecture seule);
++) cœur - appareil révoqué ou expiré, mot de passe changé ailleurs : le poste se réenregistre avec le mot de passe;
++) cœur - en mode serveur, lectures depuis la base du compte, écritures une à une, secrets chiffrés sur le poste, hôtes joints par le relais;
++) cœur - jeton d'accès renouvelé tout seul ; déconnexion d'un poste (appareil révoqué, fichier local remis à zéro);
+~) serveur - la reprise de session exige le jeton de l'appareil et le mot de passe : un jeton volé ne suffit pas;
+~) cœur - la page de statut, les profils WireGuard par hôte et la restauration de sauvegarde restent en base directe;
+~) ci - formatage du relais;
++) doc - README : mode serveur du poste;
+~) version - 1.9.49;
+```
+
 ## v1.9.44 (20/12/2026)
 
 ```diff
