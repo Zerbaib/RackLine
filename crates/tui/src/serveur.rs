@@ -16,7 +16,7 @@
 //! | `POST premier-compte` | limité | compte administrateur, avec le code d'installation |
 //! | `POST inscription` | limité | compte avec une invitation |
 //! | `POST connexion` | limité | connexion d'un appareil |
-//! | `POST session` | limité | jeton d'accès à partir du jeton de l'appareil |
+//! | `POST session` | limité | jeton d'accès : jeton de l'appareil et clé de connexion |
 //! | `GET moi`, `GET donnees`, `POST operations` | compte | le compte, sa base, ses écritures |
 //! | `GET appareils`, `DELETE appareils/{id}`, `POST deconnexion` | compte | appareils |
 //! | `POST mot-de-passe` | compte | changement de mot de passe |
@@ -524,22 +524,24 @@ async fn connexion(State(etat): State<Arc<Etat>>, IpClient(ip): IpClient, b: Byt
 #[derive(Deserialize)]
 struct DemandeSession {
     jeton: String,
+    connexion: CleConnexion,
 }
 
 async fn session(State(etat): State<Arc<Etat>>, IpClient(ip): IpClient, b: Bytes) -> Response {
     essai!(limite(&etat, ip));
     let d: DemandeSession = essai!(corps(&b));
-    let (compte, appareil) = match etat
+    let (compte, appareil, enveloppe) = match etat
         .socle
         .annuaire
-        .appareil_par_jeton(&d.jeton, etat.maintenant())
+        .reprendre(&d.jeton, &d.connexion, etat.maintenant())
         .await
     {
         Ok(v) => v,
-        Err(Error::Invalid(m)) => return erreur(StatusCode::UNAUTHORIZED, &m),
+        Err(Error::Invalid(m)) if !m.starts_with("trop d'essais") => {
+            return erreur(StatusCode::UNAUTHORIZED, &m);
+        }
         Err(e) => return depuis(e),
     };
-    let enveloppe = coeur!(etat.socle.annuaire.enveloppe(compte.id).await);
     let acces = coeur!(etat.nouvel_acces(compte.id, appareil));
     ok(json!({
         "compte": compte,

@@ -446,22 +446,20 @@ fn lower(s: &str) -> String {
 impl Workspace {
     /// Nombre d'éléments en base, pour le formulaire d'export.
     pub async fn backup_counts(&self) -> Result<Counts> {
-        let (cats, hosts, creds, keys, wgs) = tokio::try_join!(
+        let (cats, hosts, creds, keys, wgs, known) = tokio::try_join!(
             self.db.categories(),
             self.db.hosts(),
             self.db.credentials(),
             self.db.ssh_keys(),
             self.db.wg_profiles(),
+            self.db.all_known_hosts(),
         )?;
-        let known: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM known_hosts")
-            .fetch_one(self.db.pool())
-            .await?;
         Ok(Counts {
             hosts: hosts.len(),
             categories: cats.len(),
             credentials: creds.len(),
             ssh_keys: keys.len(),
-            known_hosts: known as usize,
+            known_hosts: known.len(),
             wg_profiles: wgs.len(),
         })
     }
@@ -670,11 +668,11 @@ impl Workspace {
     }
 
     /// Restaure la sauvegarde ; les secrets sont rechiffrés avec la clé du
-    /// coffre de la base.
+    /// coffre de la base. En base directe seulement (pour l'instant).
     pub async fn restore_backup(&self, b: &Backup, mode: Mode) -> Result<Outcome> {
+        let db = self.db.directe()?;
         let p = self.plan(b, mode).await?;
         let key = self.key();
-        let db = &self.db;
         let pool = db.pool();
         if mode == Mode::Replace {
             let c = b.contents;

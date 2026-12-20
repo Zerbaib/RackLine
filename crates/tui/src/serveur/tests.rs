@@ -191,15 +191,28 @@ async fn installation_et_connexion() {
 
     // Jeton d'appareil -> nouveau jeton d'accès.
     let (s, v) = b
-        .post("/api/v1/session", None, json!({ "jeton": jeton }))
+        .post(
+            "/api/v1/session",
+            None,
+            json!({ "jeton": jeton, "connexion": cles.connexion }),
+        )
         .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v["compte"]["login"], "hugo");
     assert!(v["acces"].as_str().unwrap().starts_with("rls_"));
     let (s, _) = b
-        .post("/api/v1/session", None, json!({ "jeton": "rla_faux" }))
+        .post(
+            "/api/v1/session",
+            None,
+            json!({ "jeton": "rla_faux", "connexion": cles.connexion }),
+        )
         .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // Jeton seul : la clé de connexion est exigée.
+    let (s, _) = b
+        .post("/api/v1/session", None, json!({ "jeton": jeton }))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -391,7 +404,7 @@ async fn appareils_et_deconnexion() {
         return;
     };
     let (_, pc) = b.premier_admin().await;
-    let (_, v, _) = b.connecter("hugo", "mot-de-passe-long", "portable").await;
+    let (_, v, cles) = b.connecter("hugo", "mot-de-passe-long", "portable").await;
     let portable = v["acces"].as_str().unwrap().to_owned();
     let portable_id = v["appareil"].as_i64().unwrap();
     let jeton_portable = v["jeton"].as_str().unwrap().to_owned();
@@ -415,7 +428,11 @@ async fn appareils_et_deconnexion() {
     let (s, _) = b.get("/api/v1/moi", Some(&portable)).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     let (s, _) = b
-        .post("/api/v1/session", None, json!({ "jeton": jeton_portable }))
+        .post(
+            "/api/v1/session",
+            None,
+            json!({ "jeton": jeton_portable, "connexion": cles.connexion }),
+        )
         .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     let (s, _) = b
@@ -717,10 +734,7 @@ async fn relais_ssh_de_bout_en_bout() {
     let echo_id = v["resultat"]["id"].as_i64().unwrap();
     let t0 = std::time::Instant::now();
     let e = r.ouvrir(echo_id).await.unwrap_err();
-    assert!(
-        e.to_string().contains("ne parle pas SSH"),
-        "{e}"
-    );
+    assert!(e.to_string().contains("ne parle pas SSH"), "{e}");
     assert!(t0.elapsed() >= DELAI_RELAIS);
     *jeton.write().unwrap() = "rls_faux".into();
     let e = r.ouvrir(id).await.unwrap_err();
@@ -758,4 +772,428 @@ async fn banniere() {
             .into_boxed_slice(),
     );
     assert!(essai(long, false).await.is_none());
+}
+
+// ---------- le poste en mode serveur (cœur : Workspace, ClientServeur) ----------
+
+mod poste {
+    use super::*;
+    use rackline_core::Error as E;
+    use rackline_core::serveur::client;
+    use rackline_core::workspace::Workspace;
+
+    /// Serveur réel avec son compte administrateur ; rend l'URL.
+    async fn serveur(b: &Banc) -> (String, tokio::sync::oneshot::Sender<()>) {
+        let code = b.etat.code_installation().unwrap();
+        let (port, stop) = servir_local(b).await;
+        let url = format!("http://127.0.0.1:{port}");
+        assert!(!client::etat(&url).await.unwrap().pret);
+        client::creer_premier_compte(
+            &url,
+            &code,
+            "hugo",
+            "mot-de-passe-long",
+            KdfParams::insecure_for_tests(),
+        )
+        .await
+        .unwrap();
+        assert!(client::etat(&url).await.unwrap().pret);
+        b.etat.autoriser_relais_local();
+        (url, stop)
+    }
+
+    #[tokio::test]
+    async fn premier_lancement_puis_deverrouillage() {
+        let Some(b) = Banc::nouveau().await else {
+            return;
+        };
+        let (url, stop) = serveur(&b).await;
+        let dir = testing::temp_dir("poste-serveur");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        // Mauvais mot de passe à la première connexion.
+        assert!(matches!(
+            Workspace::connecter_serveur(&path, &url, "hugo", "pas-le-bon-mot", "portable").await,
+            Err(E::BadPassword)
+        ));
+        let ws = Workspace::connecter_serveur(&path, &url, "Hugo", "mot-de-passe-long", "portable")
+            .await
+            .unwrap();
+        let c = ws.serveur().unwrap();
+        assert_eq!(c.compte().login, "hugo");
+        assert!(c.compte().admin);
+        assert!(format!("{c:?}").contains("hugo"));
+        // Le fichier local ne garde ni base ni mot de passe en clair.
+        let texte = std::fs::read_to_string(&path).unwrap();
+        assert!(texte.contains("[serveur]"));
+        assert!(!texte.contains("mot-de-passe-long"));
+        assert!(!texte.contains(c.jeton()));
+
+        // Écritures et lectures passent par le serveur.
+        let cat = ws.db.create_category(None, "Prod").await.unwrap();
+        let cred = ws
+            .db
+            .create_credential(ws.key(), "admin", testing::SSH_USER, "secret")
+            .await
+            .unwrap();
+        let ssh = testing::ssh_server().await;
+        let h = ws
+            .db
+            .create_host(&NewHost {
+                name: "srv".into(),
+                address: "127.0.0.1".into(),
+                port: ssh.port,
+                kind: HostKind::Linux,
+                category_id: Some(cat.id),
+                credential_id: Some(cred),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(ws.hosts().await.unwrap().len(), 1);
+        assert_eq!(ws.tree().await.unwrap().roots.len(), 1);
+        // Le secret est chiffré par le poste : le serveur ne l'a jamais vu.
+        let brut = b
+            .etat
+            .base(c.compte().id)
+            .await
+            .unwrap()
+            .credential(cred)
+            .await
+            .unwrap();
+        assert_ne!(brut.secret_enc, b"secret");
+        assert_eq!(
+            &*ws.credential(cred).await.unwrap().secret(ws.key()).unwrap(),
+            "secret"
+        );
+
+        // SSH par le relais ; l'empreinte est retenue sur le serveur.
+        let (out, _) =
+            rackline_core::ssh::exec(&ws.ssh_target(&h).await.unwrap(), &[], "echo relais")
+                .await
+                .unwrap();
+        assert_eq!(out.trim(), "relais");
+        let (reach_addr, reach_port) = ws.reach(&h).await.unwrap();
+        assert_eq!(reach_addr, "127.0.0.1");
+        assert_ne!(reach_port, ssh.port);
+        let (shell, cle) = ws.open_shell(&h, 80, 24).await.unwrap();
+        assert!(cle.is_some());
+        drop(shell);
+        assert_eq!(ws.known_hosts(h.id).await.unwrap().len(), 1);
+        // La page de statut reste réservée à la base directe.
+        assert!(
+            ws.db
+                .probes()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("base directe")
+        );
+        drop(ws);
+
+        // Déverrouillage suivant : mot de passe seul.
+        assert!(matches!(
+            Workspace::open(&path, "pas-le-bon-mot").await,
+            Err(E::BadPassword)
+        ));
+        let ws = Workspace::open(&path, "mot-de-passe-long").await.unwrap();
+        assert!(ws.link_state().is_online());
+        assert_eq!(ws.hosts().await.unwrap()[0].name, "srv");
+        let appareils = ws.serveur().unwrap().appareils().await.unwrap();
+        assert_eq!(
+            appareils.len(),
+            1,
+            "pas de nouvel appareil au déverrouillage"
+        );
+
+        // Serveur arrêté : hors ligne sur le cache, écritures refusées.
+        stop.send(()).unwrap();
+        drop(ws);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let ws = Workspace::open(&path, "mot-de-passe-long").await.unwrap();
+        assert!(!ws.link_state().is_online());
+        assert_eq!(ws.hosts().await.unwrap()[0].name, "srv");
+        assert!(ws.writable().is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn appareil_revoque_puis_reconnecte() {
+        let Some(b) = Banc::nouveau().await else {
+            return;
+        };
+        let (url, _stop) = serveur(&b).await;
+        let dir = testing::temp_dir("poste-revoque");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let ws = Workspace::connecter_serveur(&path, &url, "hugo", "mot-de-passe-long", "pc")
+            .await
+            .unwrap();
+        let ancien = ws.serveur().unwrap().appareil();
+        // Révoqué depuis un autre appareil.
+        let autre = rackline_core::serveur::ClientServeur::connecter(
+            &url,
+            "hugo",
+            "mot-de-passe-long",
+            "autre",
+        )
+        .await
+        .unwrap();
+        autre.client.revoquer(ancien).await.unwrap();
+        drop(ws);
+        // Au déverrouillage, l'appareil est réenregistré avec le même mot de passe.
+        let ws = Workspace::open(&path, "mot-de-passe-long").await.unwrap();
+        assert_ne!(ws.serveur().unwrap().appareil(), ancien);
+        assert!(ws.link_state().is_online());
+
+        // Déconnexion : l'appareil disparaît, le fichier repart à zéro.
+        let courant = ws.serveur().unwrap().appareil();
+        ws.deconnecter_serveur().await.unwrap();
+        let l = autre.client.appareils().await.unwrap();
+        assert!(l.iter().all(|a| a.id != courant));
+        let cfg = rackline_core::config::Config::load(&path).unwrap();
+        assert!(cfg.serveur.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn mot_de_passe_change_ailleurs() {
+        let Some(b) = Banc::nouveau().await else {
+            return;
+        };
+        let (url, _stop) = serveur(&b).await;
+        let dir = testing::temp_dir("poste-mdp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        drop(
+            Workspace::connecter_serveur(&path, &url, "hugo", "mot-de-passe-long", "pc")
+                .await
+                .unwrap(),
+        );
+        // Changement depuis un autre appareil.
+        let mut o = rackline_core::serveur::ClientServeur::connecter(
+            &url,
+            "hugo",
+            "mot-de-passe-long",
+            "autre",
+        )
+        .await
+        .unwrap();
+        o.client
+            .changer_mot_de_passe(
+                &o.cle,
+                "nouveau-mot-de-passe",
+                KdfParams::insecure_for_tests(),
+            )
+            .await
+            .unwrap();
+        // L'ancien mot de passe ouvre encore l'enveloppe locale, mais le
+        // serveur le refuse.
+        assert!(matches!(
+            Workspace::open(&path, "mot-de-passe-long").await,
+            Err(E::BadPassword)
+        ));
+        // Le nouveau : l'appareil se réenregistre et garde la même clé.
+        let ws = Workspace::open(&path, "nouveau-mot-de-passe")
+            .await
+            .unwrap();
+        assert_eq!(ws.key().expose_for_tests(), o.cle.expose_for_tests());
+        // Et le fichier local suit : déverrouillage suivant direct.
+        drop(ws);
+        Workspace::open(&path, "nouveau-mot-de-passe")
+            .await
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn client_complet() {
+        let Some(b) = Banc::nouveau().await else {
+            return;
+        };
+        let (url, _stop) = serveur(&b).await;
+        let o = rackline_core::serveur::ClientServeur::connecter(
+            &url,
+            "hugo",
+            "mot-de-passe-long",
+            "pc",
+        )
+        .await
+        .unwrap();
+        let c = &o.client;
+        assert!(format!("{o:?}").contains("ClientServeur"));
+        let code = c.inviter(2).await.unwrap();
+        client::inscrire(
+            &url,
+            &code,
+            "ami",
+            "mot-de-passe-ami",
+            KdfParams::insecure_for_tests(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            client::inscrire(
+                &url,
+                &code,
+                "ami2",
+                "mot-de-passe-ami",
+                KdfParams::insecure_for_tests()
+            )
+            .await
+            .is_err()
+        );
+        let comptes = c.comptes().await.unwrap();
+        assert_eq!(comptes.len(), 2);
+        assert!(!c.journal().await.unwrap().is_empty());
+        let ami = comptes.iter().find(|x| x.login == "ami").unwrap().id;
+        c.supprimer_compte(ami).await.unwrap();
+        assert!(matches!(c.supprimer_compte(ami).await, Err(E::NotFound(_))));
+
+        // Accès expiré : renouvelé tout seul.
+        c.forcer_acces("rls_perime");
+        c.ping().await.unwrap();
+        // Opération invalide refusée avant l'envoi.
+        let long = "x".repeat(300);
+        assert!(
+            c.operation(&Operation::CreerCategorie {
+                parent: None,
+                nom: long
+            })
+            .await
+            .is_err()
+        );
+        // Serveur injoignable.
+        assert!(matches!(
+            client::etat("http://127.0.0.1:9").await,
+            Err(E::Offline(_))
+        ));
+        assert!(client::etat("http://8.8.8.8").await.is_err());
+        // Déconnexion : la session ne se renouvelle plus.
+        c.deconnecter().await.unwrap();
+        c.forcer_acces("rls_perime");
+        assert!(c.ping().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn base_en_mode_serveur() {
+        use rackline_core::base::Base;
+        let Some(b) = Banc::nouveau().await else {
+            return;
+        };
+        let (url, _stop) = serveur(&b).await;
+        let o = rackline_core::serveur::ClientServeur::connecter(
+            &url,
+            "hugo",
+            "mot-de-passe-long",
+            "pc",
+        )
+        .await
+        .unwrap();
+        let cle = o.cle;
+        let base = Base::Serveur(Arc::new(o.client));
+        assert!(base.directe().is_err());
+        base.ping().await.unwrap();
+        base.migrate().await.unwrap();
+        assert!(base.vault_meta().await.unwrap().is_none());
+
+        // Catégories.
+        let a = base.create_category(None, "A").await.unwrap();
+        let bb = base.create_category(None, "B").await.unwrap();
+        base.rename_category(bb.id, "B2").await.unwrap();
+        base.move_category(bb.id, Some(a.id)).await.unwrap();
+        base.set_category_position(bb.id, 3).await.unwrap();
+        base.shift_category(bb.id, -1).await.unwrap();
+        let lue = base.category(bb.id).await.unwrap();
+        assert_eq!((lue.name.as_str(), lue.parent_id), ("B2", Some(a.id)));
+        assert_eq!(base.categories().await.unwrap().len(), 2);
+
+        // Hôtes.
+        let h = base
+            .create_host(&NewHost {
+                name: "web".into(),
+                address: "10.0.0.1".into(),
+                port: 22,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let h = base
+            .update_host(
+                h.id,
+                &NewHost {
+                    name: "web2".into(),
+                    address: "10.0.0.2".into(),
+                    port: 22,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        base.move_host(h.id, Some(a.id)).await.unwrap();
+        assert_eq!(base.host(h.id).await.unwrap().category_id, Some(a.id));
+        assert_eq!(base.host_by_name("WEB2").await.unwrap().id, h.id);
+        assert!(matches!(
+            base.host_by_name("rien").await,
+            Err(rackline_core::Error::NotFound(_))
+        ));
+        assert_eq!(base.hosts().await.unwrap().len(), 1);
+
+        // Empreintes.
+        base.trust_host_key(h.id, "ssh-ed25519", "SHA256:x")
+            .await
+            .unwrap();
+        assert_eq!(base.known_hosts(h.id).await.unwrap().len(), 1);
+        assert_eq!(base.all_known_hosts().await.unwrap().len(), 1);
+        base.forget_host_keys(h.id).await.unwrap();
+        assert!(base.all_known_hosts().await.unwrap().is_empty());
+
+        // Identifiants et clés SSH, chiffrés ici.
+        let id = base
+            .create_credential(&cle, "root", "root", "pw1")
+            .await
+            .unwrap();
+        base.update_credential_secret(&cle, id, "pw2")
+            .await
+            .unwrap();
+        assert_eq!(
+            &*base.credential(id).await.unwrap().secret(&cle).unwrap(),
+            "pw2"
+        );
+        assert_eq!(base.credentials().await.unwrap().len(), 1);
+        base.delete_credential(id).await.unwrap();
+        let pem = testing::openssh_pem(&testing::ed25519_key());
+        let k = base
+            .create_ssh_key(&cle, "cle", "ssh-ed25519", "AAAA", &pem)
+            .await
+            .unwrap();
+        assert_eq!(base.ssh_key(k).await.unwrap().name, "cle");
+        assert_eq!(base.ssh_key_by_name("CLE").await.unwrap().id, k);
+        assert!(base.ssh_key_by_name("rien").await.is_err());
+        assert_eq!(base.ssh_keys().await.unwrap().len(), 1);
+        base.delete_ssh_key(k).await.unwrap();
+
+        // Réservé à la base directe.
+        assert!(base.wg_profiles().await.unwrap().is_empty());
+        assert!(base.public_hosts().await.unwrap().is_empty());
+        assert!(base.status_settings().await.is_err());
+        assert!(
+            base.save_status_settings(&Default::default())
+                .await
+                .is_err()
+        );
+        assert!(base.set_public_host(h.id, None).await.is_err());
+        assert!(base.probe(1).await.is_err());
+        assert!(base.delete_probe(1).await.is_err());
+        let p = rackline_core::statut::NewProbe::default();
+        assert!(base.create_probe(&p).await.is_err());
+        assert!(base.update_probe(1, &p).await.is_err());
+
+        base.delete_host(h.id).await.unwrap();
+        base.delete_category(bb.id).await.unwrap();
+        base.delete_category(a.id).await.unwrap();
+        assert!(base.categories().await.unwrap().is_empty());
+        base.close().await;
+    }
 }

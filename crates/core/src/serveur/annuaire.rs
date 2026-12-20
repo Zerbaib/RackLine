@@ -45,7 +45,7 @@ const PREFIXE_JETON: &str = "rla_";
 const NOM_APPAREIL_MAX: usize = 128;
 
 /// Compte du serveur.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Compte {
     pub id: Id,
     pub login: String,
@@ -56,7 +56,7 @@ pub struct Compte {
 }
 
 /// Appareil connecté à un compte.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Appareil {
     pub id: Id,
     pub nom: String,
@@ -77,7 +77,7 @@ pub struct Connexion {
 }
 
 /// Ligne du journal.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Evenement {
     pub quand: i64,
     pub compte: Option<Id>,
@@ -355,18 +355,54 @@ impl Annuaire {
     ) -> Result<Connexion> {
         let login = login.trim().to_lowercase();
         let nom = nom_appareil(appareil)?;
+        let (id, enveloppe) = self.controler(&login, cle, maintenant).await?;
+        let jeton = format!(
+            "{PREFIXE_JETON}{}",
+            URL_SAFE_NO_PAD.encode(random_bytes::<32>()?)
+        );
+        let appareil = sqlx::query(
+            "INSERT INTO appareils (compte_id, nom, jeton_hash, cree_le, vu_le, expire_le)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(&nom)
+        .bind(&sha256(jeton.as_bytes())[..])
+        .bind(maintenant)
+        .bind(maintenant)
+        .bind(maintenant + VALIDITE_APPAREIL)
+        .execute(&self.pool)
+        .await?
+        .last_insert_id() as Id;
+        self.noter(Some(id), "connexion", &nom, maintenant).await?;
+        Ok(Connexion {
+            compte: self.compte(id).await?,
+            appareil,
+            jeton,
+            enveloppe,
+        })
+    }
+
+    /// Compare la clé de connexion au hachage du compte, compte les
+    /// échecs et bloque après [`ECHECS_AVANT_BLOCAGE`]. Rend l'id du compte
+    /// et l'enveloppe de sa clé.
+    async fn controler(
+        &self,
+        login: &str,
+        cle: &CleConnexion,
+        maintenant: i64,
+    ) -> Result<(Id, Sealed)> {
         let row = sqlx::query(
             "SELECT id, auth_sel, auth_hash, auth_m, auth_t, auth_p, cle_nonce, cle_enc,
                     echecs, bloque_jusqu
              FROM comptes WHERE login = ?",
         )
-        .bind(&login)
+        .bind(login)
         .fetch_optional(&self.pool)
         .await?;
         let Some(r) = row else {
             // Même travail qu'un vrai compte : le délai ne dit rien.
             let _ = self.hacher(cle, &[0u8; SALT_LEN], self.hachage)?;
-            self.noter(None, "connexion_refusee", &login, maintenant)
+            self.noter(None, "connexion_refusee", login, maintenant)
                 .await?;
             return Err(Error::BadPassword);
         };
@@ -400,7 +436,7 @@ impl Annuaire {
                 .bind(id)
                 .execute(&self.pool)
                 .await?;
-            self.noter(Some(id), "connexion_refusee", &login, maintenant)
+            self.noter(Some(id), "connexion_refusee", login, maintenant)
                 .await?;
             return Err(Error::BadPassword);
         }
@@ -408,33 +444,27 @@ impl Annuaire {
             .bind(id)
             .execute(&self.pool)
             .await?;
-        let jeton = format!(
-            "{PREFIXE_JETON}{}",
-            URL_SAFE_NO_PAD.encode(random_bytes::<32>()?)
-        );
-        let appareil = sqlx::query(
-            "INSERT INTO appareils (compte_id, nom, jeton_hash, cree_le, vu_le, expire_le)
-             VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(&nom)
-        .bind(&sha256(jeton.as_bytes())[..])
-        .bind(maintenant)
-        .bind(maintenant)
-        .bind(maintenant + VALIDITE_APPAREIL)
-        .execute(&self.pool)
-        .await?
-        .last_insert_id() as Id;
-        self.noter(Some(id), "connexion", &nom, maintenant).await?;
-        Ok(Connexion {
-            compte: self.compte(id).await?,
-            appareil,
-            jeton,
-            enveloppe: Sealed {
+        Ok((
+            id,
+            Sealed {
                 nonce: r.get("cle_nonce"),
                 ciphertext: r.get("cle_enc"),
             },
-        })
+        ))
+    }
+
+    /// Reprise de session d'un appareil : son jeton **et** la clé de
+    /// connexion (le mot de passe ressaisi au déverrouillage). Un jeton
+    /// volé ne suffit pas.
+    pub async fn reprendre(
+        &self,
+        jeton: &str,
+        cle: &CleConnexion,
+        maintenant: i64,
+    ) -> Result<(Compte, Id, Sealed)> {
+        let (compte, appareil) = self.appareil_par_jeton(jeton, maintenant).await?;
+        let (_, enveloppe) = self.controler(&compte.login, cle, maintenant).await?;
+        Ok((compte, appareil, enveloppe))
     }
 
     /// Reconnaît un appareil par son jeton et prolonge sa validité.

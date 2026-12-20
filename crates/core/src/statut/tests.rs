@@ -358,7 +358,7 @@ async fn engine_with_database() {
         return;
     };
     let ws = Workspace::open(&path, "maitre").await.unwrap();
-    let db = ws.db.clone();
+    let db = ws.db.directe().unwrap().clone();
 
     // Un faux serveur SSH (bannière) et un port fermé.
     let up = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

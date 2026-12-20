@@ -22,6 +22,31 @@ pub struct Config {
     pub database: DatabaseConfig,
     pub tunnel: TunnelConfig,
     pub vault: VaultConfig,
+    /// Compte sur un serveur RackLine : s'il est présent, la base et le
+    /// tunnel ci-dessus ne servent pas, tout passe par le serveur.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serveur: Option<ServeurConfig>,
+}
+
+/// Compte sur un serveur RackLine (mode serveur).
+///
+/// Rien ici ne permet d'ouvrir le compte sans le mot de passe : le sel et
+/// l'enveloppe sont ceux que le serveur rend à tout appareil connecté, et
+/// le jeton de l'appareil est chiffré avec la clé de compte. Ils servent à
+/// déverrouiller sans réseau (mode hors ligne).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServeurConfig {
+    /// `https://…`
+    pub url: String,
+    pub login: String,
+    /// Nom de cet appareil sur le serveur.
+    pub appareil: String,
+    /// Sel et paramètres Argon2id du compte.
+    pub kdf: crate::compte::Kdf,
+    /// Clé de compte chiffrée par le mot de passe.
+    pub enveloppe: Sealed,
+    /// Jeton de l'appareil, chiffré avec la clé de compte.
+    pub jeton: Sealed,
 }
 
 /// Accès à MariaDB.

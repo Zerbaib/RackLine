@@ -577,7 +577,7 @@ Le fichier est écrit avec les droits `0600`. Il ne contient aucun secret en cla
 
 Un `rl serveur` posé sur le LAN, à côté de MariaDB, exposé en HTTPS derrière un reverse proxy. Chaque PC ne connaît que l'adresse du serveur, un identifiant et un mot de passe ; la base, le tunnel WireGuard et les hôtes restent côté serveur. Le mode « base directe » reste disponible pour une installation sur un seul poste.
 
-> En cours : le serveur, son API et le relais SSH sont prêts ; le mode serveur de la TUI et de la GUI arrive dans les prochaines versions.
+> En cours : le serveur, son API, le relais SSH et le mode serveur du cœur sont prêts ; les écrans de connexion de la TUI et de la GUI arrivent dans la prochaine version.
 
 ### Lancer le serveur
 
@@ -634,7 +634,7 @@ Tout est sous `/api/v1/`, en JSON. Les routes d'un compte demandent `Authorizati
 | `POST premier-compte` `{ code, inscription }` | limité | compte administrateur, avec le code d'installation |
 | `POST inscription` `{ code, inscription }` | limité | compte avec une invitation |
 | `POST connexion` `{ login, connexion, appareil }` | limité | jeton de l'appareil, enveloppe de la clé de compte, jeton d'accès (15 min) |
-| `POST session` `{ jeton }` | limité | nouveau jeton d'accès à partir du jeton de l'appareil |
+| `POST session` `{ jeton, connexion }` | limité | nouveau jeton d'accès : jeton de l'appareil **et** clé de connexion (un jeton volé ne suffit pas) |
 | `GET moi` | compte | le compte et l'appareil courant |
 | `GET donnees` | compte | toute la base du compte (secrets chiffrés) |
 | `POST operations` `{ op, … }` | compte | une écriture : `creer_hote`, `modifier_hote`, `supprimer_hote`, `creer_categorie`, `creer_identifiant`, `creer_cle_ssh`, `faire_confiance`… |
@@ -647,6 +647,17 @@ Tout est sous `/api/v1/`, en JSON. Les routes d'un compte demandent `Authorizati
 | `GET journal` | administrateur | 200 derniers événements |
 
 « limité » : 20 requêtes par minute et par adresse IP. Les erreurs sont rendues en `{ "erreur": "…" }` avec le code HTTP qui va bien (400, 401, 403, 404, 429) ; une erreur interne ne dit rien de plus que « erreur interne du serveur », le détail va au journal du service.
+
+### Sur le poste
+
+En mode serveur, le fichier local ne garde qu'une section `[serveur]` : adresse, identifiant, nom de l'appareil, sel et enveloppe de la clé de compte, jeton de l'appareil chiffré avec la clé de compte. Rien qui permette d'ouvrir le compte sans le mot de passe.
+
+- **Premier lancement** : adresse du serveur, identifiant, mot de passe. L'appareil est enregistré, tout le reste vient du serveur.
+- **Déverrouillage** : le mot de passe ouvre l'enveloppe gardée sur le poste, puis la session est rouverte avec le jeton de l'appareil et la clé de connexion.
+- **Hors ligne** : serveur injoignable, le poste part sur son cache chiffré (30 min, lecture seule), comme en base directe.
+- **Appareil révoqué ou expiré, mot de passe changé ailleurs** : le poste se réenregistre tout seul avec le mot de passe.
+- **HTTPS obligatoire**, sauf vers le poste lui-même ou une adresse privée du LAN (`192.168.x.x`, `10.x.x.x`…).
+- La page de statut, les profils WireGuard par hôte et la restauration d'une sauvegarde restent en base directe ; l'export de sauvegarde marche dans les deux modes.
 
 ### Relais SSH
 

@@ -7,14 +7,17 @@
 //! - [`annuaire`] : comptes, invitations, appareils, journal ;
 //! - [`operation`] : écritures demandées par un poste sur la base de son compte ;
 //! - [`socle`] : configuration locale, tunnel et annuaire du serveur ;
+//! - [`client`] : côté poste, connexion au serveur, base et écritures ;
 //! - [`relais`] : côté poste, ports locaux reliés aux hôtes par le serveur.
 
 pub mod annuaire;
+pub mod client;
 pub mod operation;
 pub mod relais;
 pub mod socle;
 
 pub use annuaire::{Annuaire, Appareil, Compte, Connexion, Evenement};
+pub use client::{ClientServeur, Ouverture};
 pub use operation::Operation;
 pub use relais::Relais;
 pub use socle::Socle;

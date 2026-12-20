@@ -114,7 +114,8 @@ impl Relais {
             Ok((ws, _)) => Ok(ws),
             Err(tungstenite::Error::Http(r)) => Err(Error::Ssh(match r.status().as_u16() {
                 401 => "relais refusé : session expirée".to_owned(),
-                403 => "relais refusé par le serveur (hôte interdit ou qui ne parle pas SSH)".to_owned(),
+                403 => "relais refusé par le serveur (hôte interdit ou qui ne parle pas SSH)"
+                    .to_owned(),
                 404 => "relais : hôte inconnu du serveur".to_owned(),
                 502 => "relais : hôte injoignable depuis le serveur".to_owned(),
                 s => format!("relais refusé (HTTP {s})"),

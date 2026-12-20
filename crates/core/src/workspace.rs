@@ -12,17 +12,28 @@
 //!
 //! Si MariaDB ne répond pas, l'espace de travail passe sur son cache (voir
 //! [`crate::cache`]) : lectures depuis la copie locale, écritures refusées.
+//!
+//! En mode serveur (section `[serveur]` du fichier local), il n'y a ni
+//! MariaDB ni tunnel sur le poste : le mot de passe du compte ouvre la clé
+//! de compte, la base est celle du compte sur le serveur et les hôtes sont
+//! joints par son relais. Le cache et le mode hors ligne marchent pareil.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
+use crate::base::Base;
 use crate::cache::{CACHE_TTL, Link, LinkEvent, LinkState, Snapshot};
-use crate::config::Config;
+use crate::config::{Config, ServeurConfig};
 use crate::db::Db;
 use crate::tree::Tree;
 use crate::tunnel::{Settings, Status, Tunnel};
 use crate::vault::{MasterKey, VaultMeta};
 use crate::{Error, Result};
+
+/// AAD du jeton de l'appareil dans le fichier local (mode serveur).
+const AAD_JETON: &[u8] = b"config:serveur.jeton";
+
+use crate::serveur::ClientServeur;
 
 /// Clés dérivées du mot de passe maître.
 #[derive(Debug, Clone)]
@@ -38,7 +49,8 @@ struct Keys {
 pub struct Workspace {
     pub config: Config,
     pub config_path: PathBuf,
-    pub db: Db,
+    /// La base : MariaDB en direct, ou le compte sur le serveur.
+    pub db: Base,
     keys: Keys,
     /// Tunnel WireGuard monté à l'ouverture, s'il est activé.
     tunnel: Option<Tunnel>,
@@ -52,6 +64,9 @@ impl Workspace {
     /// Dérive les deux clés à partir du mot de passe maître et se connecte.
     pub async fn open(config_path: &Path, password: &str) -> Result<Self> {
         let mut config = Config::load(config_path)?;
+        if config.serveur.is_some() {
+            return Self::open_serveur(config, config_path, password).await;
+        }
         let had_local = config.vault.local.is_some();
         let local = config.unlock_local(password.as_bytes())?;
         if !had_local {
@@ -87,7 +102,7 @@ impl Workspace {
         Ok(Self {
             config,
             config_path: config_path.to_owned(),
-            db,
+            db: db.into(),
             keys: Keys { local, db: db_key },
             tunnel,
             cache: std::sync::RwLock::new(snapshot),
@@ -130,13 +145,168 @@ impl Workspace {
         Ok(Self {
             config,
             config_path: config_path.to_owned(),
-            db,
+            db: db.into(),
             keys: Keys { local, db: db_key },
             tunnel,
             cache: std::sync::RwLock::new(snapshot),
             cache_path,
             link: std::sync::Mutex::new(link),
         })
+    }
+
+    // ---------- serveur RackLine ----------
+
+    /// Première connexion de ce poste à un compte du serveur : enregistre
+    /// l'appareil, écrit la section `[serveur]` du fichier local et ouvre
+    /// l'espace de travail.
+    pub async fn connecter_serveur(
+        config_path: &Path,
+        url: &str,
+        login: &str,
+        password: &str,
+        appareil: &str,
+    ) -> Result<Self> {
+        let config = Config::load(config_path)?;
+        Self::connecter_serveur_avec(config, config_path, url, login, password, appareil).await
+    }
+
+    async fn connecter_serveur_avec(
+        mut config: Config,
+        config_path: &Path,
+        url: &str,
+        login: &str,
+        password: &str,
+        appareil: &str,
+    ) -> Result<Self> {
+        let o = ClientServeur::connecter(url, login, password, appareil).await?;
+        config.serveur = Some(ServeurConfig {
+            url: o.client.url().to_owned(),
+            login: o.client.compte().login,
+            appareil: appareil.trim().to_owned(),
+            kdf: o.kdf,
+            enveloppe: o.enveloppe,
+            jeton: o.cle.seal_str(o.client.jeton(), AAD_JETON)?,
+        });
+        config.save(config_path)?;
+        Self::serveur_en_ligne(config, config_path, o.client, o.cle).await
+    }
+
+    /// Déverrouillage en mode serveur. Le mot de passe ouvre l'enveloppe
+    /// gardée sur le poste (ce qui marche sans réseau), puis la session est
+    /// rouverte sur le serveur. Appareil révoqué ou expiré : il est
+    /// réenregistré avec le même mot de passe.
+    async fn open_serveur(config: Config, config_path: &Path, password: &str) -> Result<Self> {
+        let s = config.serveur.clone().expect("section [serveur]");
+        let cles = crate::compte::ClesPoste::deriver(password.as_bytes(), &s.kdf)?;
+        let cle = match cles.ouvrir(&s.enveloppe) {
+            Ok(c) => c,
+            // Mot de passe changé depuis un autre appareil : le serveur
+            // tranche (cet appareil a été déconnecté à ce moment-là).
+            Err(Error::BadPassword) => {
+                return Self::connecter_serveur_avec(
+                    config,
+                    config_path,
+                    &s.url,
+                    &s.login,
+                    password,
+                    &s.appareil,
+                )
+                .await
+                .map_err(|e| match e {
+                    Error::Offline(_) => Error::BadPassword,
+                    e => e,
+                });
+            }
+            Err(e) => return Err(e),
+        };
+        let jeton = cle.open_str(&s.jeton, AAD_JETON)?;
+        let client = ClientServeur::hors_ligne(&s.url, &s.login, &jeton, cles.connexion.clone())?;
+        match client.renouveler().await {
+            Ok(_) => Self::serveur_en_ligne(config, config_path, client, cle).await,
+            Err(Error::Offline(reason)) => {
+                let cache_path = Snapshot::path(config_path);
+                let snapshot = Snapshot::load(&cache_path, &cle)
+                    .map_err(|_| Error::Offline(format!("{reason} (aucun cache local)")))?;
+                let now = crate::cache::now();
+                let age = now - snapshot.taken;
+                if age >= CACHE_TTL {
+                    return Err(Error::Offline(format!(
+                        "{reason} (cache trop ancien : {})",
+                        crate::cache::duration(age)
+                    )));
+                }
+                let link = Link::offline(now, snapshot.taken, &short_reason(&reason));
+                Ok(Self {
+                    config,
+                    config_path: config_path.to_owned(),
+                    db: Base::Serveur(std::sync::Arc::new(client)),
+                    keys: Keys {
+                        local: cle.clone(),
+                        db: cle,
+                    },
+                    tunnel: None,
+                    cache: std::sync::RwLock::new(snapshot),
+                    cache_path,
+                    link: std::sync::Mutex::new(link),
+                })
+            }
+            Err(e @ (Error::BadPassword | Error::NotFound(_))) => Err(e),
+            Err(Error::Invalid(m)) if m.starts_with("trop d'essais") => Err(Error::Invalid(m)),
+            Err(_) => {
+                Self::connecter_serveur_avec(
+                    config,
+                    config_path,
+                    &s.url,
+                    &s.login,
+                    password,
+                    &s.appareil,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn serveur_en_ligne(
+        config: Config,
+        config_path: &Path,
+        client: ClientServeur,
+        cle: MasterKey,
+    ) -> Result<Self> {
+        let db = Base::Serveur(std::sync::Arc::new(client));
+        let cache_path = Snapshot::path(config_path);
+        let snapshot = Snapshot::take_base(&db).await.unwrap_or_default();
+        let _ = snapshot.save(&cache_path, &cle);
+        Ok(Self {
+            config,
+            config_path: config_path.to_owned(),
+            db,
+            keys: Keys {
+                local: cle.clone(),
+                db: cle,
+            },
+            tunnel: None,
+            cache: std::sync::RwLock::new(snapshot),
+            cache_path,
+            link: std::sync::Mutex::new(Link::online(crate::cache::now())),
+        })
+    }
+
+    /// Le client du serveur, en mode serveur.
+    pub fn serveur(&self) -> Option<&std::sync::Arc<ClientServeur>> {
+        self.db.serveur()
+    }
+
+    /// Déconnecte ce poste du serveur : l'appareil est révoqué (si le
+    /// serveur répond) et la section `[serveur]` retirée du fichier local,
+    /// avec le cache. Le poste repart sur le premier lancement.
+    pub async fn deconnecter_serveur(mut self) -> Result<()> {
+        if let Some(c) = self.db.serveur() {
+            let _ = c.deconnecter().await;
+        }
+        self.config.serveur = None;
+        self.config.save(&self.config_path)?;
+        let _ = std::fs::remove_file(&self.cache_path);
+        Ok(())
     }
 
     // ---------- liaison avec la base ----------
@@ -205,7 +375,7 @@ impl Workspace {
         self.link.lock().unwrap().probed(crate::cache::now());
         let db = self.db.clone();
         async move {
-            let s = Snapshot::take(&db).await?;
+            let s = Snapshot::take_base(&db).await?;
             if !was_online {
                 // Ouvert hors ligne : migrations peut-être pas encore passées.
                 let _ = db.migrate().await;
@@ -257,7 +427,7 @@ impl Workspace {
     /// Lecture depuis la base, ou depuis le cache si elle ne répond pas.
     async fn read<T>(
         &self,
-        online: impl AsyncFnOnce(&Db) -> Result<T>,
+        online: impl AsyncFnOnce(&Base) -> Result<T>,
         cached: impl FnOnce(&Snapshot) -> Result<T>,
     ) -> Result<T> {
         if self.link_state().is_online() {
@@ -424,7 +594,7 @@ impl Workspace {
                 host.name
             )));
         }
-        let (address, port) = route(self.tunnel.as_ref(), &host.address, host.port).await?;
+        let (address, port) = self.reach(host).await?;
         Ok(crate::ssh::Target {
             address,
             port,
@@ -436,6 +606,13 @@ impl Workspace {
     /// Adresse et port où joindre le port SSH d'un hôte (à travers le
     /// tunnel s'il passe par lui).
     pub async fn reach(&self, host: &crate::model::Host) -> Result<(String, u16)> {
+        if let Some(c) = self.db.serveur() {
+            // Mode serveur : port local relié à l'hôte par le relais.
+            return Ok((
+                Ipv4Addr::LOCALHOST.to_string(),
+                c.port_relais(host.id).await?,
+            ));
+        }
         route(self.tunnel.as_ref(), &host.address, host.port).await
     }
 
