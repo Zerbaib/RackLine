@@ -39,8 +39,8 @@ Workspace Cargo en Rust :
 
 | Crate | Rôle |
 |---|---|
-| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, comptes et annuaire du serveur RackLine, base, cache hors ligne, arborescence, espace de travail, métriques de ce poste, client SSH, SFTP, métriques des hôtes, tunnel WireGuard |
-| `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal, `rl status`, le serveur RackLine (`rl serveur`) |
+| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, cache hors ligne, arborescence, espace de travail, métriques de ce poste, client SSH, SFTP, métriques des hôtes, tunnel WireGuard |
+| `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal, `rl status` |
 
 ## Installation
 
@@ -402,127 +402,6 @@ lock_after_minutes = 15
 ```
 
 Le fichier est écrit avec les droits `0600`. Il ne contient aucun secret en clair. Tout se règle aussi depuis la TUI (touche `S`).
-
-## Serveur RackLine : `rl serveur`
-
-Un `rl serveur` posé sur le LAN, à côté de MariaDB, exposé en HTTPS derrière un reverse proxy. Chaque PC ne connaît que l'adresse du serveur, un identifiant et un mot de passe ; la base, le tunnel WireGuard et les hôtes restent côté serveur. Le mode « base directe » reste disponible pour une installation sur un seul poste.
-
-> En cours : le serveur, son API, le relais SSH et le mode serveur du cœur sont prêts ; les écrans de connexion de la TUI arrivent dans la prochaine version.
-
-### Lancer le serveur
-
-Le serveur reprend la configuration locale habituelle (`config.toml`, créée au premier lancement de `rl`) : accès MariaDB et, s'il est activé, tunnel WireGuard. La base nommée dans `[database]` n'est pas utilisée : l'annuaire vit dans `rackline_serveur` et chaque compte dans sa base `rackline_c_<n>`.
-
-```sh
-rl serveur                          # écoute sur 127.0.0.1:8485, mot de passe maître demandé
-rl serveur --ecoute 127.0.0.1:9000
-sudo rl serveur --installer-service # service systemd rackline-serveur.service
-```
-
-Le service systemd confie le mot de passe maître du coffre local à systemd en identifiant chiffré et tourne sous le compte qui a appelé `sudo`.
-
-Au premier lancement, sans aucun compte, le serveur affiche dans son journal un **code d'installation** (`journalctl -u rackline-serveur`). Il est demandé pour créer le compte administrateur : quelqu'un qui tomberait sur le serveur avant vous ne peut pas le prendre.
-
-### Reverse proxy
-
-Caddy (certificat Let's Encrypt automatique) :
-
-```
-rackline.zerbaib.fr {
-    reverse_proxy 127.0.0.1:8485
-}
-```
-
-nginx :
-
-```nginx
-server {
-    listen 443 ssl;
-    server_name rackline.zerbaib.fr;
-    # ssl_certificate … ;
-    location / {
-        proxy_pass http://127.0.0.1:8485;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-    }
-}
-```
-
-L'adresse du client est lue dans `X-Forwarded-For` seulement quand la requête vient du poste lui-même (le reverse proxy) ; Caddy l'ajoute de lui-même.
-
-### API
-
-Tout est sous `/api/v1/`, en JSON. Les routes d'un compte demandent `Authorization: Bearer <jeton d'accès>`.
-
-| Route | Accès | Rôle |
-|---|---|---|
-| `GET sante` | libre | `ok` tant que le service tourne |
-| `GET etat` | libre | `{ version, pret }` : `pret` est faux tant qu'aucun compte n'existe |
-| `POST kdf` `{ login }` | limité | sel et paramètres Argon2id du compte |
-| `POST premier-compte` `{ code, inscription }` | limité | compte administrateur, avec le code d'installation |
-| `POST inscription` `{ code, inscription }` | limité | compte avec une invitation |
-| `POST connexion` `{ login, connexion, appareil }` | limité | jeton de l'appareil, enveloppe de la clé de compte, jeton d'accès (15 min) |
-| `POST session` `{ jeton, connexion }` | limité | nouveau jeton d'accès : jeton de l'appareil **et** clé de connexion (un jeton volé ne suffit pas) |
-| `GET moi` | compte | le compte et l'appareil courant |
-| `GET donnees` | compte | toute la base du compte (secrets chiffrés) |
-| `POST operations` `{ op, … }` | compte | une écriture : `creer_hote`, `modifier_hote`, `supprimer_hote`, `creer_categorie`, `creer_identifiant`, `creer_cle_ssh`, `faire_confiance`… |
-| `GET appareils`, `DELETE appareils/{id}` | compte | appareils connectés, révocation |
-| `POST deconnexion` | compte | révoque l'appareil courant |
-| `POST mot-de-passe` `{ ancienne, inscription }` | compte | nouveau mot de passe ; les autres appareils sont déconnectés |
-| `GET relais/{id}` (WebSocket) | compte | connexion TCP vers un hôte du compte (voir ci-dessous) |
-| `POST invitations` `{ heures }` | administrateur | code d'invitation à usage unique |
-| `GET comptes`, `DELETE comptes/{id}` | administrateur | liste, suppression (avec la base du compte) |
-| `GET journal` | administrateur | 200 derniers événements |
-
-« limité » : 20 requêtes par minute et par adresse IP. Les erreurs sont rendues en `{ "erreur": "…" }` avec le code HTTP qui va bien (400, 401, 403, 404, 429) ; une erreur interne ne dit rien de plus que « erreur interne du serveur », le détail va au journal du service.
-
-### Sur le poste
-
-En mode serveur, le fichier local ne garde qu'une section `[serveur]` : adresse, identifiant, nom de l'appareil, sel et enveloppe de la clé de compte, jeton de l'appareil chiffré avec la clé de compte. Rien qui permette d'ouvrir le compte sans le mot de passe.
-
-- **Premier lancement** : adresse du serveur, identifiant, mot de passe. L'appareil est enregistré, tout le reste vient du serveur.
-- **Déverrouillage** : le mot de passe ouvre l'enveloppe gardée sur le poste, puis la session est rouverte avec le jeton de l'appareil et la clé de connexion.
-- **Hors ligne** : serveur injoignable, le poste part sur son cache chiffré (30 min, lecture seule), comme en base directe.
-- **Appareil révoqué ou expiré, mot de passe changé ailleurs** : le poste se réenregistre tout seul avec le mot de passe.
-- **HTTPS obligatoire**, sauf vers le poste lui-même ou une adresse privée du LAN (`192.168.x.x`, `10.x.x.x`…).
-- Les profils WireGuard par hôte et la restauration d'une sauvegarde restent en base directe ; l'export de sauvegarde marche dans les deux modes.
-
-### Relais SSH
-
-Le poste ne joint pas les hôtes lui-même. Pour chaque hôte, il ouvre un port local (127.0.0.1) ; chaque connexion à ce port part en WebSocket vers `relais/{id}`, et le serveur ouvre la connexion vers l'hôte, en direct ou par son tunnel WireGuard. SSH, SFTP, métriques et commandes groupées s'y connectent comme à l'hôte : le chiffrement SSH reste de bout en bout et la vérification d'empreinte se fait sur le poste, le serveur ne recopie que des octets.
-
-Le relais n'est pas un proxy ouvert :
-
-- seuls les hôtes du compte sont joignables, par leur identifiant, jamais une adresse choisie par le poste ;
-- l'hôte doit parler SSH : le serveur lit sa bannière (`SSH-2.0-…`) avant de relayer quoi que ce soit, ce qui ferme la porte à MariaDB, à un site web ou à tout autre service du réseau ;
-- le serveur refuse de relayer vers lui-même (`127.0.0.0/8`, `::1`) ;
-- chaque relais ouvert est noté au journal.
-
-### Comptes et chiffrement
-
-- **Comptes** : le mot de passe ne quitte jamais le poste. Le poste dérive une clé maître (Argon2id, 64 Mio, 3 passes), puis deux clés avec HKDF-SHA256 : une clé de connexion, seule envoyée au serveur, qui la hache encore avec Argon2id avant de la comparer en temps constant, et une clé de chiffrement qui reste sur le poste.
-- **Clé de compte** : les secrets d'un compte sont chiffrés par une clé aléatoire de 256 bits, elle-même chiffrée par la clé de chiffrement du poste. Le serveur ne garde que cette enveloppe ; changer de mot de passe ne change qu'elle.
-- **Une base par compte** : chaque compte a sa base MariaDB (`rackline_c_<n>`) au schéma Rackline habituel. L'annuaire (`rackline_serveur`) ne garde que de quoi authentifier : comptes, appareils, invitations, journal.
-- **Inscription fermée** : le premier compte est administrateur ; les suivants s'inscrivent avec une invitation à usage unique (1 heure à 30 jours).
-- **Appareils** : chaque connexion enregistre l'appareil et lui remet un jeton, valable 30 jours et prolongé à chaque usage, révocable. L'annuaire n'en garde que l'empreinte SHA-256.
-- **Essais limités** : 5 échecs de suite bloquent le compte 1 minute, puis 2, 4… jusqu'à 24 heures. Un identifiant inconnu reçoit un sel factice mais stable : on ne peut pas deviner quels comptes existent.
-
-L'utilisateur MariaDB du serveur doit pouvoir créer des bases :
-
-```sql
-CREATE USER 'rackline'@'localhost' IDENTIFIED BY 'un-mot-de-passe-solide';
-GRANT ALL PRIVILEGES ON `rackline\_%`.* TO 'rackline'@'localhost';
-```
-
-| Table de l'annuaire | Contenu |
-|---|---|
-| `serveur_reglages` | Secret du serveur (sels factices) |
-| `comptes` | Identifiant, sel et paramètres Argon2id du poste, hachage de la clé de connexion, clé de compte **chiffrée**, administrateur, base, essais |
-| `appareils` | Nom, empreinte du jeton, première et dernière connexion, expiration |
-| `invitations` | Empreinte du code, auteur, expiration |
-| `journal` | Créations de comptes, connexions réussies et refusées, révocations |
 
 ## Base MariaDB
 
