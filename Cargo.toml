@@ -4,7 +4,7 @@ members = ["crates/core", "crates/tui"]
 default-members = ["crates/core", "crates/tui"]
 
 [workspace.package]
-version = "1.9.55"
+version = "1.9.56"
 edition = "2024"
 license = "MIT"
 authors = ["Hugo Hennetin <Zerbaib>"]

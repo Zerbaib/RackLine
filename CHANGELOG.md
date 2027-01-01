@@ -8,6 +8,17 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.9.56 (02/01/2027)
+
+```diff
+-) statut - page de statut publique : rl status --serve, son API JSON, ses sondes web et son service systemd;
+-) tui - écran « Page de statut » (P), champs « Page publique » du formulaire d'un hôte, compteur dans la barre du haut;
+-) doc - docs/api-statut.md et la section du README ; commandes pour retirer l'ancien service;
+~) tui - rl status reste la vue en direct de toutes les machines dans le terminal;
+~) base - les tables status_* et leur contenu ne sont pas effacés, ils ne servent plus;
+~) version - 1.9.56;
+```
+
 ## v1.9.53 (02/01/2027)
 
 ```diff
