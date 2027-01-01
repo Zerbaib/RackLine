@@ -881,15 +881,6 @@ mod poste {
         assert!(cle.is_some());
         drop(shell);
         assert_eq!(ws.known_hosts(h.id).await.unwrap().len(), 1);
-        // La page de statut reste réservée à la base directe.
-        assert!(
-            ws.db
-                .probes()
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("base directe")
-        );
         drop(ws);
 
         // Déverrouillage suivant : mot de passe seul.
@@ -1176,19 +1167,6 @@ mod poste {
 
         // Réservé à la base directe.
         assert!(base.wg_profiles().await.unwrap().is_empty());
-        assert!(base.public_hosts().await.unwrap().is_empty());
-        assert!(base.status_settings().await.is_err());
-        assert!(
-            base.save_status_settings(&Default::default())
-                .await
-                .is_err()
-        );
-        assert!(base.set_public_host(h.id, None).await.is_err());
-        assert!(base.probe(1).await.is_err());
-        assert!(base.delete_probe(1).await.is_err());
-        let p = rackline_core::statut::NewProbe::default();
-        assert!(base.create_probe(&p).await.is_err());
-        assert!(base.update_probe(1, &p).await.is_err());
 
         base.delete_host(h.id).await.unwrap();
         base.delete_category(bb.id).await.unwrap();

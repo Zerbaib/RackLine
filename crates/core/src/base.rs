@@ -7,15 +7,13 @@
 //! (relue au plus toutes les deux secondes) et chaque écriture est une
 //! [`Operation`] ; les secrets sont chiffrés ici, avant l'envoi.
 //!
-//! La page de statut et les profils WireGuard par hôte n'existent qu'en
-//! base directe : en mode serveur, le tunnel est celui du serveur.
+//! Les profils WireGuard par hôte n'existent qu'en base directe : en mode serveur, le tunnel est celui du serveur.
 
 use std::sync::Arc;
 
 use crate::db::{AAD_CREDENTIAL, AAD_SSH_KEY, Db};
 use crate::model::{Category, Credential, Host, Id, KnownHost, NewHost, SshKey, WgProfile};
 use crate::serveur::{ClientServeur, Operation};
-use crate::statut::{NewProbe, Probe, PublicHost, Settings};
 use crate::vault::{MasterKey, VaultMeta};
 use crate::{Error, Result};
 
@@ -464,58 +462,6 @@ impl Base {
             Base::Serveur(_) => Ok(Vec::new()),
         }
     }
-
-    // ---------- page de statut (base directe) ----------
-
-    pub async fn status_settings(&self) -> Result<Settings> {
-        self.directe_ou("page de statut")?.status_settings().await
-    }
-
-    pub async fn save_status_settings(&self, s: &Settings) -> Result<()> {
-        self.directe_ou("page de statut")?
-            .save_status_settings(s)
-            .await
-    }
-
-    pub async fn public_hosts(&self) -> Result<Vec<PublicHost>> {
-        match self {
-            Base::Directe(db) => db.public_hosts().await,
-            Base::Serveur(_) => Ok(Vec::new()),
-        }
-    }
-
-    pub async fn set_public_host(&self, host_id: Id, public: Option<(&str, &str)>) -> Result<()> {
-        self.directe_ou("page de statut")?
-            .set_public_host(host_id, public)
-            .await
-    }
-
-    pub async fn probes(&self) -> Result<Vec<Probe>> {
-        self.directe_ou("page de statut")?.probes().await
-    }
-
-    pub async fn probe(&self, id: Id) -> Result<Probe> {
-        self.directe_ou("page de statut")?.probe(id).await
-    }
-
-    pub async fn create_probe(&self, p: &NewProbe) -> Result<Probe> {
-        self.directe_ou("page de statut")?.create_probe(p).await
-    }
-
-    pub async fn update_probe(&self, id: Id, p: &NewProbe) -> Result<Probe> {
-        self.directe_ou("page de statut")?.update_probe(id, p).await
-    }
-
-    pub async fn delete_probe(&self, id: Id) -> Result<()> {
-        self.directe_ou("page de statut")?.delete_probe(id).await
-    }
-
-    fn directe_ou(&self, quoi: &str) -> Result<&Db> {
-        match self {
-            Base::Directe(db) => Ok(db),
-            Base::Serveur(_) => Err(reserve_directe(quoi)),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -543,9 +489,6 @@ mod tests {
         b.migrate().await.unwrap();
         assert!(b.vault_meta().await.unwrap().is_none());
         assert!(b.wg_profiles().await.unwrap().is_empty());
-        assert!(b.public_hosts().await.unwrap().is_empty());
-        b.status_settings().await.unwrap();
-        assert!(b.probes().await.unwrap().is_empty());
         b.close().await;
     }
 }

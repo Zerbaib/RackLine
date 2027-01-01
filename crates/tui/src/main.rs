@@ -28,8 +28,8 @@ struct Args {
 #[derive(Debug, clap::Subcommand)]
 enum Command {
     /// Vue en direct de toutes les machines (comme top) : état, CPU, RAM,
-    /// disque, charge et réseau. Avec --serve : page de statut web.
-    Status(StatusArgs),
+    /// disque, charge et réseau.
+    Status,
     /// Serveur RackLine avec comptes (à placer derrière un reverse proxy
     /// HTTPS) : les postes s'y connectent sans base ni tunnel à régler.
     Serveur(ServeurArgs),
@@ -47,26 +47,6 @@ struct ServeurArgs {
 
     /// Fichier contenant le mot de passe maître du coffre local (sinon :
     /// identifiant systemd, sinon demandé).
-    #[arg(long, env = "RACKLINE_PASSWORD_FILE")]
-    mot_de_passe_fichier: Option<PathBuf>,
-}
-
-#[derive(Debug, clap::Args)]
-struct StatusArgs {
-    /// Sert la page de statut publique (à placer derrière un reverse proxy).
-    #[arg(long, conflicts_with = "installer_service")]
-    serve: bool,
-
-    /// Installe la page de statut comme service systemd (avec sudo).
-    #[arg(long)]
-    installer_service: bool,
-
-    /// Adresse d'écoute de la page de statut.
-    #[arg(long, default_value = serve::DEFAULT_LISTEN)]
-    ecoute: SocketAddr,
-
-    /// Fichier contenant le mot de passe maître (sinon : identifiant
-    /// systemd, sinon demandé).
     #[arg(long, env = "RACKLINE_PASSWORD_FILE")]
     mot_de_passe_fichier: Option<PathBuf>,
 }
@@ -143,23 +123,6 @@ async fn serveur_run(path: PathBuf, a: ServeurArgs) -> anyhow::Result<()> {
     serveur::servir(etat, listener, stop_signal()).await
 }
 
-async fn status_serve(path: PathBuf, a: StatusArgs) -> anyhow::Result<()> {
-    let pw = service_password(a.mot_de_passe_fichier.as_deref())?;
-    let ws = rackline_core::workspace::Workspace::open(&path, &pw)
-        .await
-        .context("ouverture du coffre")?;
-    drop(pw);
-    let stop = stop_signal();
-    let listener = tokio::net::TcpListener::bind(a.ecoute)
-        .await
-        .with_context(|| format!("écoute sur {}", a.ecoute))?;
-    serve::serve(ws, listener, stop).await
-}
-
-fn status_install(config: Option<PathBuf>, a: StatusArgs) -> anyhow::Result<()> {
-    install_service(serve::service::Kind::Statut, config, a.ecoute)
-}
-
 fn install_service(
     kind: serve::service::Kind,
     config: Option<PathBuf>,
@@ -203,15 +166,9 @@ fn main() -> std::process::ExitCode {
             args.config.unwrap_or_else(Config::default_path),
             a,
         )),
-        Some(Command::Status(a)) if a.installer_service => status_install(args.config, a),
-        Some(Command::Status(a)) => {
-            let path = args.config.unwrap_or_else(Config::default_path);
-            if a.serve {
-                rt.block_on(status_serve(path, a))
-            } else {
-                rt.block_on(tui::run_status(&path))
-            }
-        }
+        Some(Command::Status) => rt.block_on(tui::run_status(
+            &args.config.unwrap_or_else(Config::default_path),
+        )),
     };
     match res {
         Ok(()) => std::process::ExitCode::SUCCESS,

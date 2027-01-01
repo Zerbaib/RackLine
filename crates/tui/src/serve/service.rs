@@ -1,6 +1,5 @@
-//! `rl status --installer-service` et `rl serveur --installer-service` :
-//! installent la page de statut ou le serveur RackLine comme service
-//! systemd.
+//! `rl serveur --installer-service` : installe le serveur RackLine comme
+//! service systemd.
 //!
 //! - le mot de passe maître est vérifié avec le coffre local, puis confié
 //!   à systemd sous forme d'identifiant chiffré
@@ -17,16 +16,12 @@ use anyhow::{Context, Result, bail};
 
 use super::CREDENTIAL;
 
-/// Nom de l'unité de la page de statut.
-pub const UNIT: &str = "rackline-status.service";
 /// Nom de l'unité du serveur RackLine.
 pub const UNIT_SERVEUR: &str = "rackline-serveur.service";
 
 /// Service à installer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// Page de statut (`rl status --serve`).
-    Statut,
     /// Serveur RackLine (`rl serveur`).
     Serveur,
 }
@@ -35,28 +30,24 @@ impl Kind {
     /// Nom de l'unité systemd.
     pub fn unit(self) -> &'static str {
         match self {
-            Kind::Statut => UNIT,
             Kind::Serveur => UNIT_SERVEUR,
         }
     }
 
     fn description(self) -> &'static str {
         match self {
-            Kind::Statut => "RackLine : page de statut publique",
             Kind::Serveur => "RackLine : serveur avec comptes",
         }
     }
 
     fn command(self) -> &'static str {
         match self {
-            Kind::Statut => "status --serve",
             Kind::Serveur => "serveur",
         }
     }
 
     fn what(self) -> &'static str {
         match self {
-            Kind::Statut => "page",
             Kind::Serveur => "API",
         }
     }
@@ -193,9 +184,7 @@ pub fn target_user(
 ) -> Result<(String, PathBuf)> {
     let uid = sys.run("id", &["-u"], None)?;
     if uid.trim() != "0" {
-        bail!(
-            "à lancer avec sudo : « sudo rl status --installer-service » ou « sudo rl serveur --installer-service »"
-        );
+        bail!("à lancer avec sudo : « sudo rl serveur --installer-service »");
     }
     let user = match sudo_user {
         Some(u) if !u.is_empty() && u != "root" => u,
