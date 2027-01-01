@@ -609,6 +609,7 @@ impl App {
     pub async fn reload(&mut self) -> anyhow::Result<()> {
         self.tree = self.ws.tree().await?;
         self.sites = self.ws.sites().await?;
+        self.instances = self.ws.instances().await?;
         self.creds = self
             .ws
             .credentials()

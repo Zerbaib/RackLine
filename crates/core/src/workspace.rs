@@ -495,8 +495,12 @@ impl Workspace {
 
     /// Toutes les instances annoncées.
     pub async fn instances(&self) -> Result<Vec<Instance>> {
-        self.read(async |db| db.instances().await, |c| Ok(c.instances_agees()))
-            .await
+        let v = self
+            .read(async |db| db.instances().await, |c| Ok(c.instances_agees()))
+            .await?;
+        // L'affichage suit la dernière lecture, pas la copie (60 s).
+        self.cache.write().unwrap().noter_instances(&v);
+        Ok(v)
     }
 
     /// Sites et instances de la dernière copie de la base (sans attendre),

@@ -95,6 +95,15 @@ impl Snapshot {
         v
     }
 
+    /// Retient des instances lues à l'instant.
+    pub fn noter_instances(&mut self, lues: &[Instance]) {
+        let ecoule = (now() - self.taken).max(0);
+        self.instances = lues.to_vec();
+        for i in &mut self.instances {
+            i.age -= ecoule;
+        }
+    }
+
     /// Fichier du cache, à côté de la configuration.
     pub fn path(config_path: &Path) -> PathBuf {
         config_path.with_file_name("cache.rlc")
