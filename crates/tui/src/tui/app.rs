@@ -160,6 +160,10 @@ pub enum Mode {
     },
     /// Journal de la liaison avec la base.
     Journal,
+    /// Sites reliés et essai du lien.
+    Sites {
+        selected: usize,
+    },
     /// Réglages de la page de statut publique.
     StatusPage {
         selected: usize,
@@ -271,6 +275,15 @@ pub struct App {
     pub last_command: String,
     /// Essai de la base en cours, en fond.
     probe: Option<tokio::task::JoinHandle<rackline_core::Result<rackline_core::cache::Snapshot>>>,
+    /// Passerelle de ce poste vers les autres sites.
+    pub passerelle: Option<rackline_core::lien::Passerelle>,
+    /// Pourquoi elle n'a pas pu démarrer.
+    pub passerelle_erreur: Option<String>,
+    pub sites: Vec<rackline_core::model::Site>,
+    /// Instances de l'écran « Sites reliés ».
+    pub instances: Vec<rackline_core::model::Instance>,
+    /// Résultat du dernier essai du lien.
+    pub lien_essai: Option<Result<String, String>>,
     /// Dernière alerte de la liaison, affichée quelques secondes.
     pub toast: Option<(rackline_core::cache::LinkEvent, Instant)>,
     /// Écran « Page de statut » : lignes, réglages, hôtes publiés.
@@ -311,6 +324,11 @@ impl App {
             pending_batch: None,
             last_command: String::new(),
             probe: None,
+            passerelle: None,
+            passerelle_erreur: None,
+            sites: Vec::new(),
+            instances: Vec::new(),
+            lien_essai: None,
             toast: None,
             status_entries: Vec::new(),
             status_settings: Default::default(),
@@ -590,6 +608,7 @@ impl App {
 
     pub async fn reload(&mut self) -> anyhow::Result<()> {
         self.tree = self.ws.tree().await?;
+        self.sites = self.ws.sites().await?;
         self.creds = self
             .ws
             .credentials()
@@ -902,6 +921,8 @@ impl App {
             "Verrou (min)",
             c.vault.lock_after_minutes.to_string(),
         ));
+        fields.push(Field::text("Site", c.site.name.clone()));
+        fields.push(Field::text("Port du lien", c.site.port.to_string()));
         Form {
             kind: FormKind::Settings,
             title: " Réglages · F3 importer un .conf ".into(),
@@ -1023,6 +1044,18 @@ impl App {
                 .unwrap_or("-".into()),
             None => "-".into(),
         };
+        // Un nouvel hôte est proposé sur le site de ce poste.
+        let site = match existing {
+            Some(h) => self.sites.iter().find(|s| Some(s.id) == h.site_id),
+            None => self
+                .sites
+                .iter()
+                .find(|s| s.name.to_lowercase() == self.ws.config.site.name.to_lowercase()),
+        }
+        .map_or(super::sites::SANS_SITE, |s| s.name.as_str());
+        let sites = std::iter::once(super::sites::SANS_SITE.to_owned())
+            .chain(self.sites.iter().map(|s| s.name.clone()))
+            .collect();
         Form {
             kind: match existing {
                 Some(h) => FormKind::EditHost(h.id),
@@ -1057,6 +1090,7 @@ impl App {
                 public.as_ref(),
                 existing.map(|h| h.name.as_str()).unwrap_or_default(),
             ))
+            .chain([Field::choice("Site", site, sites)])
             .collect(),
             focus: 0,
             error: None,
@@ -1094,6 +1128,12 @@ impl App {
                     ssh_key_id,
                     wg_profile_id: None,
                     notes: form.fields[7].value.clone(),
+                    site_id: form
+                        .fields
+                        .iter()
+                        .find(|f| f.label == "Site")
+                        .and_then(|f| self.sites.iter().find(|s| s.name == f.value))
+                        .map(|s| s.id),
                 };
                 let h = match form.kind {
                     FormKind::EditHost(id) => self.ws.db.update_host(id, &new).await,
@@ -1244,9 +1284,25 @@ impl App {
                     .parse()
                     .map_err(|_| "délai de verrouillage invalide".to_owned())?;
                 let input = super::read_tunnel(&form.fields[..super::TUNNEL_FIELDS])?;
+                let port: u16 = v(super::TUNNEL_FIELDS + 2)
+                    .parse()
+                    .map_err(|_| "port du lien invalide".to_owned())?;
+                let site = v(super::TUNNEL_FIELDS + 1);
                 self.ws.apply_tunnel(&input).map_err(|e| e.to_string())?;
                 self.ws.config.vault.lock_after_minutes = lock;
                 self.ws.save_config().map_err(|e| e.to_string())?;
+                let lien = &self.ws.config.site;
+                if lien.name != site || lien.port != port {
+                    if let Some(p) = self.passerelle.take() {
+                        p.arreter().await;
+                    }
+                    let regle = self.ws.regler_site(&site, port).await;
+                    self.lancer_passerelle().await;
+                    regle.map_err(|e| e.to_string())?;
+                    if let Some(e) = &self.passerelle_erreur {
+                        return Err(e.clone());
+                    }
+                }
                 Ok(match self.ws.wg_public_key() {
                     Some(pk) => format!(
                         "Réglages enregistrés. Clé publique WireGuard : {pk} (tunnel appliqué au prochain déverrouillage)."

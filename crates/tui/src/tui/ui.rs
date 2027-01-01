@@ -69,6 +69,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Mode::Help => draw_help(f),
         Mode::Vault { selected } => draw_vault(f, app, *selected),
         Mode::Journal => draw_journal(f, app),
+        Mode::Sites { selected } => super::sites::draw(f, app, *selected),
         Mode::StatusPage { selected } => super::pagestatut::draw(f, app, *selected),
         _ => {}
     }
@@ -253,7 +254,7 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
         ),
         None => Span::styled("○ direct (tunnel désactivé) ", Style::default().fg(MUTED)),
     };
-    let line = Line::from(vec![
+    let mut line = vec![
         Span::styled(
             " RACKLINE ",
             Style::default().fg(Color::Black).bg(ACCENT).bold(),
@@ -263,6 +264,9 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
         Span::styled("│ ", Style::default().fg(PANEL)),
         db_span(app, app.ws.link_state()),
         Span::styled("│ ", Style::default().fg(PANEL)),
+    ];
+    line.extend(super::sites::barre(app));
+    line.extend([
         Span::styled(
             format!(
                 "⌂ {} ",
@@ -289,10 +293,11 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(PANEL),
         ),
         Span::styled(
-            "? aide  / rechercher  h ce poste  v coffre  S réglages  B sauvegarde  L verrouiller",
+            "? aide  / rechercher  h ce poste  v coffre  S réglages  N sites  B sauvegarde  L verrouiller",
             Style::default().fg(MUTED),
         ),
     ]);
+    let line = Line::from(line);
     f.render_widget(
         Paragraph::new(line).style(Style::default().bg(Color::Rgb(25, 30, 38))),
         area,
@@ -494,6 +499,7 @@ fn draw_right(f: &mut Frame, app: &App, area: Rect) {
                 row("Adresse", format!("{}:{}", host.address, host.port)),
                 row("Type", host.kind.to_string()),
                 row("Catégorie", cat),
+                row("Site", app.site_de(host.site_id)),
                 row("Identifiant", cred),
                 row("Clé SSH", key),
                 row(
@@ -1020,7 +1026,7 @@ fn draw_confirm(f: &mut Frame, q: &str) {
 }
 
 fn draw_help(f: &mut Frame) {
-    let area = centered(f.area(), 58, 28);
+    let area = centered(f.area(), 58, 29);
     f.render_widget(Clear, area);
     let keys = [
         ("↑/↓ j/k", "se déplacer"),
@@ -1042,7 +1048,8 @@ fn draw_help(f: &mut Frame) {
         ("[ / ]", "monter / descendre la catégorie"),
         ("v", "coffre : identifiants et clés SSH"),
         ("P", "page de statut publique : hôtes publiés, sondes web"),
-        ("S", "réglages : tunnel WireGuard, verrouillage"),
+        ("S", "réglages : tunnel WireGuard, verrouillage, site"),
+        ("N", "sites reliés : état, essai du lien"),
         ("B", "sauvegarde chiffrée : exporter, restaurer"),
         ("I", "importer des hôtes (~/.ssh/config, mRemoteNG)"),
         ("F5", "recharger depuis la base"),
