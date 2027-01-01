@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Installe tout ce qu'il faut pour compiler RackLine (TUI + GUI) sous Linux :
-# outils de compilation, bibliothèques de la GUI (Tauri / WebKitGTK) et Rust.
+# Installe tout ce qu'il faut pour compiler RackLine sous Linux :
+# outils de compilation et Rust.
 #
 # Distributions prises en charge : Debian, Ubuntu (et dérivées), Fedora,
 # AlmaLinux / Rocky / RHEL, Arch (et dérivées), openSUSE, Alpine.
@@ -20,7 +20,7 @@ aide() {
     cat <<'EOF'
 Usage : scripts/install-deps.sh [options]
 
-Installe les dépendances de compilation de RackLine (TUI et GUI).
+Installe les dépendances de compilation de RackLine.
 
 Options :
   -y, --yes      ne pose aucune question (installation non interactive)
@@ -104,10 +104,7 @@ info "Distribution : ${PRETTY_NAME:-$ID} (famille $FAMILLE)"
 # --- Paquets système ----------------------------------------------------------
 
 paquets_debian() {
-    local p=(build-essential curl file pkg-config
-        libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev
-        libjavascriptcoregtk-4.1-dev librsvg2-dev
-        libayatana-appindicator3-dev)
+    local p=(build-essential curl file pkg-config)
     [ "$TESTS" -eq 1 ] && p+=(openssh-sftp-server mariadb-server)
     local y=() env=()
     [ "$OUI" -eq 1 ] && y=(-y) && env=(env DEBIAN_FRONTEND=noninteractive)
@@ -118,15 +115,7 @@ paquets_debian() {
 paquets_fedora() {
     local y=()
     [ "$OUI" -eq 1 ] && y=(-y)
-    # AlmaLinux / Rocky / RHEL : WebKitGTK et libxdo viennent de CRB et EPEL.
-    if [ "${ID:-}" != "fedora" ]; then
-        info "Activation des dépôts CRB et EPEL"
-        root dnf install "${y[@]}" dnf-plugins-core epel-release
-        root dnf config-manager --set-enabled crb
-    fi
-    local p=(gcc gcc-c++ make curl file pkgconf-pkg-config
-        gtk3-devel webkit2gtk4.1-devel libsoup3-devel
-        librsvg2-devel libappindicator-gtk3-devel)
+    local p=(gcc gcc-c++ make curl file pkgconf-pkg-config)
     [ "$TESTS" -eq 1 ] && p+=(openssh-server mariadb-server)
     root dnf install "${y[@]}" "${p[@]}"
 }
@@ -134,8 +123,7 @@ paquets_fedora() {
 paquets_arch() {
     local y=()
     [ "$OUI" -eq 1 ] && y=(--noconfirm)
-    local p=(base-devel curl file gtk3 webkit2gtk-4.1 libsoup3
-        librsvg libappindicator-gtk3)
+    local p=(base-devel curl file)
     [ "$TESTS" -eq 1 ] && p+=(openssh mariadb)
     root pacman -Sy --needed "${y[@]}" "${p[@]}"
 }
@@ -143,17 +131,13 @@ paquets_arch() {
 paquets_suse() {
     local y=()
     [ "$OUI" -eq 1 ] && y=(-n)
-    local p=(gcc gcc-c++ make curl file pkg-config
-        gtk3-devel webkit2gtk3-devel libsoup-devel librsvg-devel
-        libappindicator3-devel)
+    local p=(gcc gcc-c++ make curl file pkg-config)
     [ "$TESTS" -eq 1 ] && p+=(openssh-server mariadb)
     root zypper "${y[@]}" install "${p[@]}"
 }
 
 paquets_alpine() {
-    local p=(build-base curl file pkgconf gtk+3.0-dev
-        webkit2gtk-4.1-dev libsoup3-dev librsvg-dev
-        libayatana-appindicator-dev)
+    local p=(build-base curl file pkgconf)
     [ "$TESTS" -eq 1 ] && p+=(openssh-sftp-server mariadb)
     root apk add "${p[@]}"
 }
@@ -167,8 +151,7 @@ case "$FAMILLE" in
     alpine) paquets_alpine ;;
     *)
         erreur "distribution « ${ID:-?} » non prise en charge."
-        echo "Installez à la main : compilateur C, pkg-config, GTK 3," >&2
-        echo "WebKitGTK 4.1, libsoup 3, librsvg et libappindicator (en-têtes de dev)." >&2
+        echo "Installez à la main : compilateur C et pkg-config." >&2
         exit 1
         ;;
 esac
@@ -224,5 +207,4 @@ ok "Tout est prêt. Pour compiler et installer RackLine :"
 cat <<'EOF'
      source "$HOME/.cargo/env"          # si Rust vient d'être installé
      cargo install --path crates/tui    # TUI : rackline et rl
-     cargo install --path crates/gui    # GUI : rackline-gui
 EOF

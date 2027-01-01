@@ -1,6 +1,6 @@
 //! Espace de travail : configuration + coffre + base, prêts à l'emploi.
 //!
-//! C'est le point d'entrée commun de la CLI, de la TUI et de la GUI :
+//! C'est le point d'entrée de la TUI :
 //!
 //! 1. le mot de passe maître ouvre le coffre local (mot de passe MariaDB,
 //!    clé WireGuard) ;
@@ -552,13 +552,14 @@ impl Workspace {
             self.save_config()?;
         }
         let d = &self.config.database;
+        let hotes = self.cache.read().unwrap().hosts.clone();
         Passerelle::lancer(crate::lien::Depart {
             site: self.config.site.clone(),
             cle: self.keys.db.clone(),
             db: self.db.clone(),
             tunnel: self.monture.as_ref().map(|m| m.tunnel.clone()),
             base: (d.host.clone(), d.port),
-            hotes: self.cache.read().unwrap().hosts.clone(),
+            hotes,
         })
         .await
         .map(Some)

@@ -138,7 +138,7 @@ async fn demander(s: &mut TcpStream, cle: &MasterKey, hote: Id) -> Result<()> {
         Ok(ng.to_vec())
     })
     .await
-    .map_err(|_| Error::Offline("passerelle muette".into()))??;
+    .map_err(|_| Error::Lien("pas de réponse".into()))??;
     envoyer(
         s,
         &sceller(cle, &[&ng, &nc, &hote.to_be_bytes()], AAD_DEMANDE)?,
@@ -146,7 +146,7 @@ async fn demander(s: &mut TcpStream, cle: &MasterKey, hote: Id) -> Result<()> {
     .await?;
     let r = tokio::time::timeout(DELAI_HOTE + DELAI_LIEN, recevoir(s, 1024))
         .await
-        .map_err(|_| Error::Offline("la passerelle n'a pas répondu".into()))??;
+        .map_err(|_| Error::Lien("la passerelle n'a pas répondu".into()))??;
     match r.split_first() {
         Some((0, _)) => Ok(()),
         Some((_, msg)) => Err(Error::Invalid(String::from_utf8_lossy(msg).into_owned())),
@@ -207,7 +207,7 @@ async fn joindre(
     via: &Instance,
     hote: Id,
 ) -> Result<TcpStream> {
-    let mut derniere = Error::Offline("aucune adresse annoncée".into());
+    let mut derniere = Error::Lien("aucune adresse annoncée".into());
     for adresse in &via.addresses {
         let (wg, a) = match adresse.strip_prefix(WG) {
             Some(a) => (true, a),
@@ -232,7 +232,7 @@ async fn joindre(
             };
             let mut s = tokio::time::timeout(DELAI_LIEN, TcpStream::connect(cible))
                 .await
-                .map_err(|_| Error::Offline("délai dépassé".into()))??;
+                .map_err(|_| Error::Lien("délai dépassé".into()))??;
             regler(&s);
             demander(&mut s, cle, hote).await?;
             Ok(s)
@@ -241,7 +241,14 @@ async fn joindre(
             Ok(s) => return Ok(s),
             // La passerelle a répondu : une autre adresse n'y changera rien.
             Err(e @ Error::Invalid(_)) => return Err(e),
-            Err(e) => derniere = Error::Offline(format!("{a} : {}", court(&e))),
+            Err(e) => {
+                let aide = if wg {
+                    ". Le serveur WireGuard doit laisser passer le trafic d'un poste à l'autre"
+                } else {
+                    ""
+                };
+                derniere = Error::Lien(format!("{a} : {}{aide}", court(&e)));
+            }
         }
     }
     Err(derniere)
@@ -250,7 +257,7 @@ async fn joindre(
 /// Message d'erreur sans le préfixe de sa catégorie.
 fn court(e: &Error) -> String {
     match e {
-        Error::Offline(m) | Error::Invalid(m) | Error::NotFound(m) => m.clone(),
+        Error::Lien(m) | Error::Offline(m) | Error::Invalid(m) | Error::NotFound(m) => m.clone(),
         Error::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => "connexion fermée".into(),
         Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
             "connexion refusée".into()
@@ -306,7 +313,7 @@ impl Relais {
                 Err(e) => echecs.push(format!("{} : {}", via.name, court(&e))),
             }
         }
-        Err(Error::Offline(echecs.join(" ; ")))
+        Err(Error::Lien(echecs.join(" ; ")))
     }
 
     async fn exposer(&self, hote: Id, via: &Instance, s: TcpStream) -> Result<u16> {
@@ -420,7 +427,7 @@ impl Chemin {
             }
             return match self.relais.port(h, &en_ligne).await {
                 Ok(p) => Ok(local(p)),
-                Err(e) => Err(Error::Offline(format!(
+                Err(e) => Err(Error::Lien(format!(
                     "{}:{} ne répond pas en direct, ni par les autres instances ({})",
                     h.address,
                     h.port,
@@ -447,7 +454,7 @@ impl Chemin {
         if dans_tunnel {
             return Ok(par_tunnel);
         }
-        Err(Error::Offline(echec))
+        Err(Error::Lien(echec))
     }
 }
 
@@ -683,7 +690,7 @@ impl Service {
             )));
         }
         let injoignable = |cause: &str| {
-            Error::Offline(format!(
+            Error::Lien(format!(
                 "{} ({}:{}) injoignable depuis « {} » : {cause}",
                 hote.name, hote.address, hote.port, self.d.site.name
             ))

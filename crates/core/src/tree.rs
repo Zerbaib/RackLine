@@ -1,6 +1,6 @@
 //! Arborescence des catégories et des hôtes.
 //!
-//! Construit l'arbre affiché par la GUI, la TUI et `rackline ls` à partir
+//! Construit l'arbre affiché par la TUI à partir
 //! des listes plates venues de la base.
 
 use serde::Serialize;

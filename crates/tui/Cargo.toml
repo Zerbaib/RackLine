@@ -26,11 +26,34 @@ clap = { version = "4", features = ["derive", "env"] }
 zeroize = "1"
 ratatui = "0.29.0"
 vt100 = "0.15"
-axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
-serde = { workspace = true }
-serde_json = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
-tower = { version = "0.5", features = ["util"] }
 rackline-core = { workspace = true, features = ["testing"] }
+
+# Paquets Linux (workflow Release) : binaires déjà compilés dans
+# target/release. Même nom « rackline » que les paquets précédents, pour que
+# apt et dnf mettent à jour en place.
+[package.metadata.deb]
+name = "rackline"
+maintainer = "Hugo Hennetin <hugo.hennetin@proton.me>"
+revision = ""
+section = "net"
+priority = "optional"
+depends = "$auto"
+extended-description = """
+Rackline : gestionnaire de connexions SSH en terminal, avec coffre chiffré,
+base MariaDB partagée, métriques sans agent, SFTP et tunnel WireGuard."""
+assets = [
+    ["target/release/rackline", "usr/bin/", "755"],
+    ["target/release/rl", "usr/bin/", "755"],
+    ["../../README.md", "usr/share/doc/rackline/", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "rackline"
+summary = "Gestionnaire de connexions SSH en terminal"
+assets = [
+    { source = "target/release/rackline", dest = "/usr/bin/rackline", mode = "755" },
+    { source = "target/release/rl", dest = "/usr/bin/rl", mode = "755" },
+    { source = "README.md", dest = "/usr/share/doc/rackline/README.md", mode = "644", doc = true },
+]

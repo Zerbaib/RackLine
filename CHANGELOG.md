@@ -8,6 +8,133 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.9.68 (02/01/2027)
+
+```diff
++) lien - lien entre sites : chaque instance relaie les autres vers les hôtes de son réseau, dans les deux sens, à travers le tunnel WireGuard qui mène à la base;
++) lien - les deux instances s'authentifient avec la clé de la base ; seuls les hôtes enregistrés peuvent être demandés, SSH reste chiffré de bout en bout;
++) lien - la passerelle continue quand le coffre est verrouillé;
++) base - tables sites et instances, site de chaque hôte (migration 0003) : tous les postes doivent être mis à jour;
++) tui - champ « Site » dans la fiche d'un hôte, site et port du lien dans les réglages (S);
++) tui - N : sites reliés, état de la passerelle, essai du lien ; rappel dans la barre du haut;
++) sauvegarde - le site de chaque hôte est exporté et restauré;
+~) cœur - SSH, SFTP, métriques, commandes groupées et rl status passent par l'autre site quand l'hôte s'y trouve;
+~) tunnel - repris tel quel au déverrouillage s'il sert encore : un second tunnel avec la même clé coupait les sessions ouvertes;
+~) tunnel - plusieurs connexions entrantes simultanées acceptées;
++) doc - README : lien entre sites;
+~) version - 1.9.68;
+```
+
+## v1.9.61 (02/01/2027)
+
+```diff
+-) serveur - serveur avec comptes (rl serveur), son API, son relais SSH et son annuaire, jamais publiés sur main;
+-) cœur - mode serveur du poste (section [serveur] du fichier local) : Rackline se connecte directement à MariaDB, par le tunnel WireGuard s'il est activé;
+~) cœur - dépendances HTTP et WebSocket retirées;
+-) doc - README : section du serveur RackLine;
+~) cœur - calcul de pourcentage simplifié (clippy 1.101);
+~) version - 1.9.61;
+```
+
+## v1.9.56 (02/01/2027)
+
+```diff
+-) statut - page de statut publique : rl status --serve, son API JSON, ses sondes web et son service systemd;
+-) tui - écran « Page de statut » (P), champs « Page publique » du formulaire d'un hôte, compteur dans la barre du haut;
+-) doc - docs/api-statut.md et la section du README ; commandes pour retirer l'ancien service;
+~) tui - rl status reste la vue en direct de toutes les machines dans le terminal;
+~) base - les tables status_* et leur contenu ne sont pas effacés, ils ne servent plus;
+~) version - 1.9.56;
+```
+
+## v1.9.53 (02/01/2027)
+
+```diff
+-) gui - application graphique (rackline-gui, Tauri) : Rackline redevient une application terminal seulement;
+-) paquets - AppImage et installeur Windows, qui ne contenaient que l'application graphique;
+~) paquets - .deb et .rpm construits avec cargo-deb et cargo-generate-rpm : rackline et rl seuls, sans WebKitGTK ni GTK ; même nom de paquet, la mise à jour par apt retire rackline-gui;
+~) scripts - install-deps : plus de bibliothèques graphiques ni de WebView2 à installer;
++) tui - o oublie l'empreinte SSH d'un hôte réinstallé (c'était possible seulement dans l'application graphique);
+~) ci - plus de compilation ni d'essai de l'application graphique;
+~) doc - README et captures : terminal seulement;
+~) version - 1.9.53;
+```
+
+## v1.9.50 (02/01/2027)
+
+```diff
+~) ci - CI lancée uniquement sur la PR dev → main : plus rien sur les push ni sur les PR vers dev;
+~) ci - une PR vers main qui ne vient pas de dev est refusée en quelques secondes, sans compiler;
+~) ci - Release : essai à blanc seulement sur la PR dev → main ou à la main ; la publication sur tag ne change pas;
+~) doc - README : quand la CI tourne;
+~) version - 1.9.50;
+```
+
+## v1.9.49 (20/12/2026)
+
+```diff
++) cœur - mode serveur : section [serveur] du fichier local (adresse, identifiant, appareil) ; ni base ni tunnel à régler sur le poste;
++) cœur - première connexion d'un poste à un compte : l'appareil est enregistré, son jeton gardé chiffré avec la clé de compte;
++) cœur - déverrouillage avec le seul mot de passe du compte, même sans réseau (cache chiffré, 30 min, lecture seule);
++) cœur - appareil révoqué ou expiré, mot de passe changé ailleurs : le poste se réenregistre avec le mot de passe;
++) cœur - en mode serveur, lectures depuis la base du compte, écritures une à une, secrets chiffrés sur le poste, hôtes joints par le relais;
++) cœur - jeton d'accès renouvelé tout seul ; déconnexion d'un poste (appareil révoqué, fichier local remis à zéro);
+~) serveur - la reprise de session exige le jeton de l'appareil et le mot de passe : un jeton volé ne suffit pas;
+~) cœur - la page de statut, les profils WireGuard par hôte et la restauration de sauvegarde restent en base directe;
+~) ci - formatage du relais;
++) doc - README : mode serveur du poste;
+~) version - 1.9.49;
+```
+
+## v1.9.44 (20/12/2026)
+
+```diff
++) serveur - relais : /api/v1/relais/{id} en WebSocket ouvre la connexion TCP vers un hôte du compte, en direct ou par le tunnel du serveur;
++) serveur - relais réservé aux hôtes qui parlent SSH (bannière lue avant tout) et jamais vers le serveur lui-même;
++) serveur - chaque relais ouvert est noté au journal;
++) cœur - relais côté poste : un port local par hôte, relié au serveur ; SSH, SFTP, métriques et commandes groupées passent par lui, chiffrés de bout en bout;
++) doc - README : relais SSH;
+~) version - 1.9.44;
+```
+
+## v1.9.41 (20/12/2026)
+
+```diff
++) serveur - rl serveur : API JSON sous /api/v1, à placer derrière un reverse proxy HTTPS (127.0.0.1:8485 par défaut);
++) serveur - code d'installation affiché au premier lancement, exigé pour créer le compte administrateur;
++) serveur - connexion d'un appareil, jeton d'accès de 15 min renouvelé avec le jeton de l'appareil, déconnexion, révocation;
++) serveur - base du compte servie entière (secrets chiffrés) et écritures une à une (hôtes, catégories, identifiants, clés SSH, empreintes);
++) serveur - administration : invitations, liste et suppression des comptes, journal;
++) serveur - 20 requêtes par minute et par adresse sur les routes d'authentification (X-Forwarded-For lu derrière le proxy local);
++) serveur - rl serveur --installer-service : service systemd rackline-serveur.service, mot de passe maître en identifiant chiffré;
++) cœur - le serveur reprend la configuration locale : accès MariaDB et tunnel WireGuard du coffre local;
+~) cœur - identifiants et clés SSH enregistrables déjà chiffrés (le serveur ne les déchiffre jamais);
++) doc - README : lancer le serveur, reverse proxy (Caddy, nginx), API;
+~) version - 1.9.41;
+```
+
+## v1.9.36 (20/12/2026)
+
+```diff
++) comptes - dérivation sur le poste : Argon2id puis HKDF-SHA256 en une clé de connexion (envoyée au serveur) et une clé de chiffrement (gardée sur le poste);
++) comptes - clé de compte aléatoire chiffrée par la clé du poste : le serveur ne lit aucun secret, changer de mot de passe ne change que l'enveloppe;
++) serveur - annuaire des comptes (base rackline_serveur) : une base MariaDB par compte, au schéma Rackline habituel;
++) serveur - inscription fermée : premier compte administrateur, invitations à usage unique;
++) serveur - appareils : jeton de 30 jours prolongé à chaque usage, révocable, seule son empreinte est gardée;
++) serveur - 5 échecs de connexion bloquent le compte 1 min, puis 2, 4… jusqu'à 24 h ; sel factice pour un identifiant inconnu;
++) serveur - journal des créations de comptes, connexions et révocations;
++) doc - README : serveur RackLine (en préparation), comptes, tables de l'annuaire;
+~) version - 1.9.36;
+```
+
+## v1.9.33 (20/12/2026)
+
+```diff
++) docs - documentation complète de l'API JSON de la page de statut (docs/api-statut.md) : routes, codes de réponse, chaque champ, calcul des états et des incidents, raisons d'échec, exemples de bot en Python et JavaScript;
+~) readme - lien vers la documentation de l'API de statut;
+~) version - 1.9.33;
+```
+
 ## v1.9.31 (19/12/2026)
 
 ```diff

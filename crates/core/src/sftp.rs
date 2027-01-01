@@ -148,14 +148,6 @@ impl Sftp {
         Ok(n)
     }
 
-    /// Écrit des octets dans un fichier distant (envoi depuis la GUI).
-    pub async fn write(&self, remote: &str, data: &[u8]) -> Result<()> {
-        let mut dst = self.sftp.create(remote).await.map_err(sftp_err)?;
-        dst.write_all(data).await?;
-        dst.shutdown().await?;
-        Ok(())
-    }
-
     pub async fn mkdir(&self, path: &str) -> Result<()> {
         self.sftp.create_dir(path).await.map_err(sftp_err)
     }

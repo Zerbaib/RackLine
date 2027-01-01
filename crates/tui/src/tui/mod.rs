@@ -1,13 +1,12 @@
 //! Interface terminal (`rackline tui`).
 //!
-//! Même découpage que la GUI : arbre des hôtes à gauche, onglets et fiche
+//! Arbre des hôtes à gauche, onglets et fiche
 //! de l'hôte à droite, barre d'état en bas.
 
 mod app;
 mod backup;
 mod batch;
 mod files;
-mod pagestatut;
 mod sites;
 pub mod status;
 mod term;
@@ -565,37 +564,34 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
             KeyCode::Char('o') | KeyCode::Char('y') => {
                 let back_to_vault =
                     matches!(action, Confirm::DeleteCredential(_) | Confirm::DeleteKey(_));
-                let back_to_status = matches!(action, Confirm::DeleteProbe(_));
+                let done = if matches!(action, Confirm::ForgetKeys(_)) {
+                    "Empreinte oubliée : la prochaine connexion enregistrera la nouvelle."
+                } else {
+                    "Supprimé."
+                };
                 let r = match action {
+                    Confirm::ForgetKeys(id) => app.ws.db.forget_host_keys(id).await,
                     Confirm::DeleteHost(id) => app.ws.db.delete_host(id).await,
                     Confirm::DeleteCategory(id) => app.ws.db.delete_category(id).await,
                     Confirm::DeleteCredential(id) => app.ws.db.delete_credential(id).await,
                     Confirm::DeleteKey(id) => app.ws.db.delete_ssh_key(id).await,
-                    Confirm::DeleteProbe(id) => app.ws.db.delete_probe(id).await,
                     Confirm::DeleteRemote | Confirm::Batch => Ok(()),
                 };
                 app.status = match r {
-                    Ok(()) => "Supprimé.".into(),
+                    Ok(()) => done.into(),
                     Err(e) => e.to_string(),
                 };
                 let _ = app.reload().await;
-                if back_to_status {
-                    let _ = app.load_status_page().await;
-                    pagestatut::back(app)
-                } else if back_to_vault {
+                if back_to_vault {
                     Mode::Vault { selected: 0 }
                 } else {
                     Mode::Normal
                 }
             }
-            KeyCode::Char('n') | KeyCode::Esc if matches!(action, Confirm::DeleteProbe(_)) => {
-                pagestatut::back(app)
-            }
             KeyCode::Char('n') | KeyCode::Esc => Mode::Normal,
             _ => Mode::Confirm { question, action },
         },
         Mode::Sites { selected } => sites::key(app, selected, k).await,
-        Mode::StatusPage { selected } => pagestatut::key(app, selected, k).await,
         Mode::Vault { selected } => {
             let n = app.vault_entries.len();
             match k.code {
@@ -644,22 +640,6 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
                         Mode::Normal
                     }
                     Ok(None) => Mode::Form(form),
-                    Err(e) => {
-                        form.error = Some(e);
-                        Mode::Form(form)
-                    }
-                },
-            }
-        }
-        Mode::Form(mut form) if pagestatut::is_status_form(&form.kind) => {
-            match form_key(&mut form, k) {
-                FormAction::Cancel => pagestatut::back(app),
-                FormAction::Stay => Mode::Form(form),
-                FormAction::Submit => match app.submit(&form).await {
-                    Ok(msg) => {
-                        app.status = msg;
-                        pagestatut::back(app)
-                    }
                     Err(e) => {
                         form.error = Some(e);
                         Mode::Form(form)
@@ -808,7 +788,7 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
     }
     if matches!(
         k.code,
-        KeyCode::Char('a' | 'e' | 'c' | 'r' | 'd' | '[' | ']' | 'I') | KeyCode::Delete
+        KeyCode::Char('a' | 'e' | 'c' | 'r' | 'd' | '[' | ']' | 'I' | 'o') | KeyCode::Delete
     ) && !k.modifiers.contains(KeyModifiers::CONTROL)
         && app.offline_block()
     {
@@ -823,7 +803,6 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
         KeyCode::Char('v') => app.mode = Mode::Vault { selected: 0 },
         KeyCode::Char('S') => app.mode = Mode::Form(app.settings_form()),
         KeyCode::Char('N') => app.mode = sites::open(app).await,
-        KeyCode::Char('P') => app.mode = pagestatut::open(app).await,
         KeyCode::Char('I') => app.mode = Mode::Form(app.import_form()),
         KeyCode::Char('B') => app.mode = Mode::Form(app.backup_form(true).await),
         KeyCode::Char('[') | KeyCode::Char(']') => {
@@ -935,6 +914,14 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
             }
             _ => {}
         },
+        KeyCode::Char('o') => {
+            if let Some(h) = app.selected_host() {
+                app.mode = Mode::Confirm {
+                    question: format!("Oublier l'empreinte SSH de {} ?", h.name),
+                    action: Confirm::ForgetKeys(h.id),
+                }
+            }
+        }
         KeyCode::Enter | KeyCode::Char('t') => {
             if let Some(h) = app.selected_host().cloned() {
                 app.status = format!("Connexion à {}…", h.name);

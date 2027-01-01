@@ -314,3 +314,70 @@ async fn refuse_les_inconnus() {
         .to_string();
     assert!(e.contains("hôte 9999"), "{e}");
 }
+
+#[tokio::test]
+async fn en_direct_d_abord_et_base_en_panne() {
+    let Some(d) = duo().await else { return };
+    let (sa, sb) = (d.pa.etat().site.unwrap(), d.pb.etat().site.unwrap());
+    let Some(ip) = adresse_locale(&("127.0.0.1".into(), 1)).await else {
+        return;
+    };
+    let l = TcpListener::bind((ip, 0)).await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let creer = async |nom: &str, site| {
+        d.a.db
+            .create_host(&NewHost {
+                name: nom.into(),
+                address: ip.to_string(),
+                port,
+                site_id: site,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+    };
+    // Sans site ou du site de ce poste, et il répond : en direct. La
+    // réponse est retenue (second appel).
+    for h in [creer("libre", None).await, creer("ici", Some(sa)).await] {
+        for _ in 0..2 {
+            assert_eq!(d.a.reach(&h).await.unwrap(), (ip.to_string(), port));
+        }
+    }
+    assert!(!format!("{:?}", d.a).contains("maitre"));
+
+    // Port relié : plusieurs clients d'affilée, puis une nouvelle demande
+    // garde le même port.
+    let srv = testing::ssh_server().await;
+    let h = hote(&d.a, "pve2", srv.port, Some(sb)).await;
+    let (_, relie) = d.a.reach(&h).await.unwrap();
+    for _ in 0..3 {
+        let mut s = TcpStream::connect(("127.0.0.1", relie)).await.unwrap();
+        let mut b = [0u8; 4];
+        s.read_exact(&mut b).await.unwrap();
+        assert_eq!(&b, b"SSH-");
+    }
+    assert_eq!(d.a.reach(&h).await.unwrap().1, relie);
+
+    // La base tombe côté B : la passerelle relaie avec les hôtes qu'elle
+    // connaît, et le dit dans son état à la prochaine annonce.
+    let service = |db: Db, hotes: Vec<Host>| Service {
+        etat: Arc::new(Mutex::new(EtatPasserelle {
+            site: Some(sb),
+            ..Default::default()
+        })),
+        hotes: RwLock::new(hotes.clone()),
+        d: Depart {
+            site: d.b.config.site.clone(),
+            cle: d.b.key().clone(),
+            db,
+            tunnel: None,
+            base: ("127.0.0.1".into(), 1),
+            hotes,
+        },
+    };
+    d.b.db.close().await;
+    let s = service(d.b.db.clone(), vec![h.clone()]);
+    assert!(s.ouvrir(h.id).await.is_ok());
+    assert!(s.ouvrir(9999).await.is_err());
+    assert!(s.annoncer(1).await.is_err());
+}

@@ -48,5 +48,4 @@ roxmltree = "0.21.3"
 serde_json.workspace = true
 # Keepalive TCP des relais entre sites (déjà tiré par tokio).
 socket2 = "0.6"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
