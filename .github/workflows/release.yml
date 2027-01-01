@@ -2,14 +2,13 @@ name: Release
 
 # Un tag vX.Y.Z publie une release GitHub avec les binaires Linux et Windows,
 # puis le dépôt APT signé sur GitHub Pages (branche gh-pages).
-# Sur une branche feat/** ou une PR qui touche ce fichier ou le script du
-# dépôt APT, tout est construit et testé sans rien publier.
+# Sur une PR dev → main qui touche ce fichier ou le script du dépôt APT, ou
+# lancé à la main, tout est construit et testé sans rien publier.
 on:
   push:
     tags: ["v*"]
-    branches: ["feat/**"]
-    paths: [".github/workflows/release.yml", "scripts/depot-apt.sh"]
   pull_request:
+    branches: [main]
     paths: [".github/workflows/release.yml", "scripts/depot-apt.sh"]
   workflow_dispatch:
 
@@ -22,6 +21,10 @@ env:
 jobs:
   version:
     name: Version
+    # Les autres jobs en dépendent : sautés aussi si la PR ne vient pas de dev.
+    if: >-
+      github.event_name != 'pull_request' || (github.head_ref == 'dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
