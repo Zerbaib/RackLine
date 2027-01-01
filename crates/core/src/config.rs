@@ -22,6 +22,7 @@ pub struct Config {
     pub database: DatabaseConfig,
     pub tunnel: TunnelConfig,
     pub vault: VaultConfig,
+    pub site: SiteConfig,
 }
 
 /// Accès à MariaDB.
@@ -92,6 +93,34 @@ impl Default for TunnelConfig {
             mtu: crate::tunnel::DEFAULT_MTU,
             private_key: None,
             preshared_key: None,
+        }
+    }
+}
+
+/// Lien entre sites, optionnel : sans nom de site, ce poste ne relaie rien
+/// pour les autres (il peut quand même passer par eux).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SiteConfig {
+    /// Nom du site où se trouve ce poste (vide : pas de passerelle).
+    pub name: String,
+    /// Port TCP de la passerelle.
+    pub port: u16,
+    /// Identifiant de cette instance, tiré au premier démarrage de la
+    /// passerelle.
+    pub uid: String,
+    /// Machine pour laquelle `uid` a été tiré : un fichier copié sur un
+    /// autre poste en reçoit un nouveau.
+    pub machine: String,
+}
+
+impl Default for SiteConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            port: crate::lien::PORT,
+            uid: String::new(),
+            machine: String::new(),
         }
     }
 }

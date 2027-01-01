@@ -532,6 +532,137 @@ pub fn route_db_through(path: &Path, master: &str, peer: &WgPeer) {
     c.save(path).expect("config");
 }
 
+/// Serveur WireGuard de test qui relie plusieurs postes entre eux, comme
+/// un routeur : il ne fait que transmettre les paquets d'un pair à l'autre.
+pub struct WgHub {
+    /// Un client prêt par poste : réglages et clé privée.
+    pub clients: Vec<(crate::config::TunnelConfig, zeroize::Zeroizing<String>)>,
+    tache: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for WgHub {
+    fn drop(&mut self) {
+        self.tache.abort();
+    }
+}
+
+/// Lance un serveur pour `n` postes, de 10.77.0.2 à 10.77.0.(n+1).
+pub async fn wg_hub(n: u8) -> WgHub {
+    use crate::tunnel::{generate_keypair, parse_key};
+    use boringtun::noise::{Tunn, TunnResult};
+    use boringtun::x25519::{PublicKey, StaticSecret};
+    use std::net::{Ipv4Addr, SocketAddr};
+
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("UDP");
+    let endpoint = udp.local_addr().expect("adresse").to_string();
+    let (hub_priv, hub_pub) = generate_keypair().expect("clés");
+    let mut clients = Vec::new();
+    let mut pairs: Vec<(Ipv4Addr, Tunn, Option<SocketAddr>)> = Vec::new();
+    for i in 0..n {
+        let (privee, publique) = generate_keypair().expect("clés");
+        let ip = Ipv4Addr::new(10, 77, 0, i + 2);
+        pairs.push((
+            ip,
+            Tunn::new(
+                StaticSecret::from(parse_key(&hub_priv).expect("clé")),
+                PublicKey::from(parse_key(&publique).expect("clé")),
+                None,
+                None,
+                u32::from(i) + 1,
+                None,
+            ),
+            None,
+        ));
+        clients.push((
+            crate::config::TunnelConfig {
+                enabled: true,
+                address: format!("{ip}/32"),
+                peer_public_key: hub_pub.clone(),
+                endpoint: endpoint.clone(),
+                // Seulement le serveur : les postes se joignent quand même.
+                allowed_ips: "10.77.0.1/32".into(),
+                keepalive: 1,
+                ..Default::default()
+            },
+            privee,
+        ));
+    }
+    let tache = tokio::spawn(async move {
+        let (mut recu, mut buf, mut buf2) = (vec![0u8; 2048], vec![0u8; 2048], vec![0u8; 2048]);
+        while let Ok((n, de)) = udp.recv_from(&mut recu).await {
+            let mut transmettre = None;
+            for (_, tunn, adresse) in &mut pairs {
+                let mut entree = &recu[..n];
+                let mut reconnu = false;
+                loop {
+                    match tunn.decapsulate(Some(de.ip()), entree, &mut buf) {
+                        TunnResult::WriteToNetwork(out) => {
+                            let _ = udp.send_to(out, de).await;
+                            (reconnu, entree) = (true, &[]);
+                        }
+                        TunnResult::WriteToTunnelV4(p, _) => {
+                            transmettre = Some(p.to_vec());
+                            reconnu = true;
+                            break;
+                        }
+                        TunnResult::Done => {
+                            reconnu |= !entree.is_empty();
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+                if reconnu {
+                    *adresse = Some(de);
+                    break;
+                }
+            }
+            let Some(p) = transmettre.filter(|p| p.len() >= 20) else {
+                continue;
+            };
+            let vers = Ipv4Addr::new(p[16], p[17], p[18], p[19]);
+            if let Some((_, tunn, Some(a))) = pairs.iter_mut().find(|(ip, ..)| *ip == vers)
+                && let TunnResult::WriteToNetwork(out) = tunn.encapsulate(&p, &mut buf2)
+            {
+                let _ = udp.send_to(out, *a).await;
+            }
+        }
+    });
+    WgHub { clients, tache }
+}
+
+/// Deuxième poste sur la même base qu'une configuration de test.
+pub fn autre_poste(path: &Path, tag: &str) -> PathBuf {
+    let dir = temp_dir(tag);
+    std::fs::create_dir_all(&dir).expect("dossier");
+    let autre = dir.join("config.toml");
+    std::fs::copy(path, &autre).expect("copie");
+    autre
+}
+
+/// Règle le site (port libre) et, s'il y en a un, le tunnel d'un poste.
+pub fn regler_poste(
+    path: &Path,
+    master: &str,
+    site: &str,
+    client: Option<&(crate::config::TunnelConfig, zeroize::Zeroizing<String>)>,
+) {
+    let mut c = Config::load(path).expect("config");
+    c.site = crate::config::SiteConfig {
+        name: site.into(),
+        port: 0,
+        ..Default::default()
+    };
+    if let Some((t, cle)) = client {
+        let local = c.unlock_local(master.as_bytes()).expect("coffre local");
+        c.tunnel = t.clone();
+        c.set_wg_private_key(&local, cle).expect("clé");
+    }
+    c.save(path).expect("config");
+}
+
 /// Serveur TCP d'écho sur 127.0.0.1 (ferme quand le client ferme).
 pub async fn echo_server() -> std::net::SocketAddr {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

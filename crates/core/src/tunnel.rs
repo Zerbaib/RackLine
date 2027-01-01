@@ -47,6 +47,8 @@ pub const DEFAULT_MTU: u16 = 1280;
 const UDP_BUF: usize = 2048;
 /// Tampons TCP de chaque connexion dans la pile virtuelle.
 const TCP_BUF: usize = 256 * 1024;
+/// Connexions entrantes simultanées acceptées par écoute.
+const BACKLOG: usize = 4;
 /// Délai maximal entre deux tours du pilote (minuteries WireGuard).
 const TICK: Duration = Duration::from_millis(250);
 
@@ -235,7 +237,7 @@ enum Cmd {
     /// La connexion locale a fermé son côté écriture.
     Close(ConnId),
     /// Accepte les connexions entrantes dans le tunnel sur `port` et les
-    /// relaie vers `target` (sert au pair de test).
+    /// relaie vers `target` (passerelle entre sites, pair de test).
     Listen { port: u16, target: SocketAddr },
 }
 
@@ -246,6 +248,8 @@ pub struct Tunnel {
     status: Arc<Mutex<Status>>,
     shutdown: watch::Sender<()>,
     forwards: Mutex<HashMap<SocketAddr, u16>>,
+    /// Écoutes déjà demandées.
+    listens: Mutex<Vec<(u16, SocketAddr)>>,
     allowed: Vec<Net>,
     /// Adresse locale dans le tunnel.
     pub address: Ipv4Addr,
@@ -294,6 +298,7 @@ impl Tunnel {
             status,
             shutdown: watch::channel(()).0,
             forwards: Mutex::new(HashMap::new()),
+            listens: Mutex::new(Vec::new()),
             allowed: settings.allowed,
             address: settings.address,
             local_port,
@@ -357,10 +362,20 @@ impl Tunnel {
         Ok(port)
     }
 
-    /// Accepte les connexions entrantes du pair sur `port` et les relaie
-    /// vers `target`.
+    /// Accepte les connexions entrantes dans le tunnel sur `port` et les
+    /// relaie vers `target`. Sans effet si cette écoute existe déjà.
     pub fn listen(&self, port: u16, target: SocketAddr) {
-        let _ = self.cmd.send(Cmd::Listen { port, target });
+        if let Ok(mut l) = self.listens.lock() {
+            if l.contains(&(port, target)) {
+                return;
+            }
+            l.push((port, target));
+        }
+        // Plusieurs sockets en écoute : des connexions qui arrivent en même
+        // temps sont toutes acceptées.
+        for _ in 0..BACKLOG {
+            let _ = self.cmd.send(Cmd::Listen { port, target });
+        }
     }
 }
 
@@ -488,7 +503,7 @@ struct Conn {
     reply: Option<oneshot::Sender<Result<ConnId>>>,
 }
 
-/// Écoute entrante (pair de test).
+/// Écoute entrante.
 struct Listener {
     handle: SocketHandle,
     port: u16,

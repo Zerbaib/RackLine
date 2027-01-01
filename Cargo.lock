@@ -4036,6 +4036,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smoltcp",
+ "socket2",
  "sqlx",
  "sysinfo",
  "thiserror 2.0.21",
