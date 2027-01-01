@@ -69,7 +69,6 @@ pub fn draw(f: &mut Frame, app: &App) {
         Mode::Help => draw_help(f),
         Mode::Vault { selected } => draw_vault(f, app, *selected),
         Mode::Journal => draw_journal(f, app),
-        Mode::StatusPage { selected } => super::pagestatut::draw(f, app, *selected),
         _ => {}
     }
 }
@@ -276,18 +275,6 @@ fn draw_top(f: &mut Frame, app: &App, area: Rect) {
         Span::styled("│ ", Style::default().fg(PANEL)),
         Span::styled("◇ coffre ouvert ", Style::default().fg(WARN)),
         Span::styled("│ ", Style::default().fg(PANEL)),
-        Span::styled(
-            if app.public_count > 0 {
-                format!("◉ statut : {} public(s) ", app.public_count)
-            } else {
-                String::new()
-            },
-            Style::default().fg(OK),
-        ),
-        Span::styled(
-            if app.public_count > 0 { "│ " } else { "" },
-            Style::default().fg(PANEL),
-        ),
         Span::styled(
             "? aide  / rechercher  h ce poste  v coffre  S réglages  B sauvegarde  L verrouiller",
             Style::default().fg(MUTED),
@@ -1020,7 +1007,7 @@ fn draw_confirm(f: &mut Frame, q: &str) {
 }
 
 fn draw_help(f: &mut Frame) {
-    let area = centered(f.area(), 58, 28);
+    let area = centered(f.area(), 58, 29);
     f.render_widget(Clear, area);
     let keys = [
         ("↑/↓ j/k", "se déplacer"),
@@ -1039,9 +1026,9 @@ fn draw_help(f: &mut Frame) {
         ("e", "éditer l'hôte"),
         ("r", "renommer / déplacer la catégorie"),
         ("d", "supprimer"),
+        ("o", "oublier l'empreinte SSH de l'hôte"),
         ("[ / ]", "monter / descendre la catégorie"),
         ("v", "coffre : identifiants et clés SSH"),
-        ("P", "page de statut publique : hôtes publiés, sondes web"),
         ("S", "réglages : tunnel WireGuard, verrouillage"),
         ("B", "sauvegarde chiffrée : exporter, restaurer"),
         ("I", "importer des hôtes (~/.ssh/config, mRemoteNG)"),

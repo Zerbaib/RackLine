@@ -8,6 +8,41 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.9.61 (02/01/2027)
+
+```diff
+-) serveur - serveur avec comptes (rl serveur), son API, son relais SSH et son annuaire, jamais publiés sur main;
+-) cœur - mode serveur du poste (section [serveur] du fichier local) : Rackline se connecte directement à MariaDB, par le tunnel WireGuard s'il est activé;
+~) cœur - dépendances HTTP et WebSocket retirées;
+-) doc - README : section du serveur RackLine;
+~) cœur - calcul de pourcentage simplifié (clippy 1.101);
+~) version - 1.9.61;
+```
+
+## v1.9.56 (02/01/2027)
+
+```diff
+-) statut - page de statut publique : rl status --serve, son API JSON, ses sondes web et son service systemd;
+-) tui - écran « Page de statut » (P), champs « Page publique » du formulaire d'un hôte, compteur dans la barre du haut;
+-) doc - docs/api-statut.md et la section du README ; commandes pour retirer l'ancien service;
+~) tui - rl status reste la vue en direct de toutes les machines dans le terminal;
+~) base - les tables status_* et leur contenu ne sont pas effacés, ils ne servent plus;
+~) version - 1.9.56;
+```
+
+## v1.9.53 (02/01/2027)
+
+```diff
+-) gui - application graphique (rackline-gui, Tauri) : Rackline redevient une application terminal seulement;
+-) paquets - AppImage et installeur Windows, qui ne contenaient que l'application graphique;
+~) paquets - .deb et .rpm construits avec cargo-deb et cargo-generate-rpm : rackline et rl seuls, sans WebKitGTK ni GTK ; même nom de paquet, la mise à jour par apt retire rackline-gui;
+~) scripts - install-deps : plus de bibliothèques graphiques ni de WebView2 à installer;
++) tui - o oublie l'empreinte SSH d'un hôte réinstallé (c'était possible seulement dans l'application graphique);
+~) ci - plus de compilation ni d'essai de l'application graphique;
+~) doc - README et captures : terminal seulement;
+~) version - 1.9.53;
+```
+
 ## v1.9.50 (02/01/2027)
 
 ```diff

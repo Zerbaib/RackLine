@@ -8,7 +8,6 @@ mod categories;
 mod hosts;
 mod known_hosts;
 mod secrets;
-mod statut;
 mod vault_meta;
 
 pub use known_hosts::HostKeyStatus;
@@ -44,17 +43,6 @@ impl Db {
             .database(name)
             .charset("utf8mb4");
         let pool = Self::options().connect_with(opts).await?;
-        let db = Self { pool };
-        db.migrate().await?;
-        Ok(db)
-    }
-
-    /// Se connecte avec des options déjà prêtes (bases de comptes du
-    /// serveur RackLine) et applique les migrations.
-    pub async fn connect_with(opts: MySqlConnectOptions) -> Result<Self> {
-        let pool = Self::options()
-            .connect_with(opts.charset("utf8mb4"))
-            .await?;
         let db = Self { pool };
         db.migrate().await?;
         Ok(db)

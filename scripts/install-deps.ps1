@@ -1,11 +1,10 @@
 ﻿<#
 .SYNOPSIS
-    Installe tout ce qu'il faut pour compiler RackLine (TUI + GUI) sous Windows.
+    Installe tout ce qu'il faut pour compiler RackLine sous Windows.
 
 .DESCRIPTION
     Installe avec winget, en sautant ce qui est déjà présent :
       - Visual Studio Build Tools avec les outils C++ (MSVC + SDK Windows),
-      - le runtime Microsoft Edge WebView2 (moteur de la GUI Tauri),
       - Rust via rustup, chaîne stable-msvc (version 1.89 minimum).
     Avec -Tests, ajoute MariaDB Server pour lancer les tests sur une vraie base.
 
@@ -97,25 +96,6 @@ if ($msvc) {
     Ok 'Build Tools installés (outils C++ et SDK Windows)'
 }
 
-# --- WebView2 -----------------------------------------------------------------
-
-Info 'Runtime Microsoft Edge WebView2'
-$cle = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-$chemins = @(
-    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$cle",
-    "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$cle",
-    "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$cle"
-)
-$webview = $chemins | Where-Object { Test-Path $_ } |
-    ForEach-Object { (Get-ItemProperty $_).pv } |
-    Where-Object { $_ -and $_ -ne '0.0.0.0' } | Select-Object -First 1
-if ($webview) {
-    Ok "déjà présent (version $webview)"
-} else {
-    Installer-Winget 'Microsoft.EdgeWebView2Runtime'
-    Ok 'WebView2 installé'
-}
-
 # --- MariaDB (tests) ----------------------------------------------------------
 
 if ($Tests) {
@@ -160,4 +140,3 @@ if (-not $SansRust) {
 Write-Host ''
 Ok 'Tout est prêt. Ouvrez une nouvelle console, puis :'
 Write-Host '     cargo install --path crates/tui    # TUI : rackline et rl'
-Write-Host '     cargo install --path crates/gui    # GUI : rackline-gui'
