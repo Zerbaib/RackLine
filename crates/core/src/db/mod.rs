@@ -8,6 +8,7 @@ mod categories;
 mod hosts;
 mod known_hosts;
 mod secrets;
+mod sites;
 mod statut;
 mod vault_meta;
 

@@ -13,6 +13,7 @@ fn host(id: Id, name: &str) -> Host {
         ssh_key_id: None,
         wg_profile_id: None,
         notes: String::new(),
+        site_id: None,
     }
 }
 

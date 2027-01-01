@@ -259,6 +259,7 @@ async fn sauvegarde_et_restauration() {
         ssh_key_id: Some(key),
         wg_profile_id: Some(wg),
         notes: "note".into(),
+        site_id: None,
     };
     let pve1 = db.create_host(&host("pve1", Some(pve.id))).await.unwrap();
     db.create_host(&host("pve2", Some(pve.id))).await.unwrap();

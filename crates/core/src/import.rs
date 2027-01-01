@@ -280,6 +280,7 @@ impl Workspace {
                     ssh_key_id,
                     wg_profile_id: None,
                     notes,
+                    site_id: None,
                 })
                 .await?;
             report.created.push(h.name.clone());
