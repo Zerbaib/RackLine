@@ -8,6 +8,19 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.9.53 (02/01/2027)
+
+```diff
+-) gui - application graphique (rackline-gui, Tauri) : Rackline redevient une application terminal seulement;
+-) paquets - AppImage et installeur Windows, qui ne contenaient que l'application graphique;
+~) paquets - .deb et .rpm construits avec cargo-deb et cargo-generate-rpm : rackline et rl seuls, sans WebKitGTK ni GTK ; même nom de paquet, la mise à jour par apt retire rackline-gui;
+~) scripts - install-deps : plus de bibliothèques graphiques ni de WebView2 à installer;
++) tui - o oublie l'empreinte SSH d'un hôte réinstallé (c'était possible seulement dans l'application graphique);
+~) ci - plus de compilation ni d'essai de l'application graphique;
+~) doc - README et captures : terminal seulement;
+~) version - 1.9.53;
+```
+
 ## v1.9.49 (20/12/2026)
 
 ```diff

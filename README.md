@@ -2,7 +2,7 @@
 
 # Rackline
 
-**Rackline** (commande `rackline`, alias `rl`) est un gestionnaire de connexions SSH, en interface terminal (TUI) et en interface graphique (GUI). Il liste tous les serveurs, routeurs et switchs, ouvre les sessions dans des onglets et garde toute la configuration (hôtes, catégories, identifiants, clés) dans une base MariaDB chiffrée côté client : on lance l'appli depuis n'importe quel poste et on retrouve tout, sans rien réimporter.
+**Rackline** (commande `rackline`, alias `rl`) est un gestionnaire de connexions SSH, en interface terminal (TUI). Il liste tous les serveurs, routeurs et switchs, ouvre les sessions dans des onglets et garde toute la configuration (hôtes, catégories, identifiants, clés) dans une base MariaDB chiffrée côté client : on lance l'appli depuis n'importe quel poste et on retrouve tout, sans rien réimporter.
 
 > Projet en cours de construction. L'état de chaque partie est suivi dans le [CHANGELOG](CHANGELOG.md).
 
@@ -17,17 +17,16 @@
 | Base MariaDB (schéma, migrations) | ✅ |
 | Arborescence de catégories | ✅ |
 | TUI : arbre, fiche, recherche, formulaires, coffre, réglages | ✅ |
-| GUI (Tauri + xterm.js) : arbre, fiche, onglets, coffre, réglages | ✅ |
 | Ce poste : métriques de la machine qui fait tourner Rackline (Linux, Windows) | ✅ |
 | Client SSH intégré, onglets, vérification des empreintes | ✅ |
 | Métriques sans agent (Linux, Proxmox, RouterOS) | ✅ |
 | Tunnel WireGuard intégré, optionnel (sans root ni interface réseau) | ✅ |
-| Transferts de fichiers SFTP (TUI et GUI) | ✅ |
+| Transferts de fichiers SFTP | ✅ |
 | Import depuis `~/.ssh/config` et mRemoteNG | ✅ |
-| Vue divisée : deux sessions côte à côte (TUI et GUI) | ✅ |
+| Vue divisée : deux sessions côte à côte | ✅ |
 | `rl status` : état et usage de toutes les machines en direct, comme `top` | ✅ |
 | Page de statut publique (`rl status --serve`) : disponibilité, historique 90 jours, incidents, API JSON | ✅ |
-| Commandes groupées : une commande sur plusieurs machines en parallèle (TUI et GUI) | ✅ |
+| Commandes groupées : une commande sur plusieurs machines en parallèle | ✅ |
 | Sauvegarde chiffrée `.rlbak` : export et restauration (fusion ou remplacement) | ✅ |
 | Releases automatiques : binaires et paquets Linux et Windows à chaque tag | ✅ |
 | Mode hors ligne : cache chiffré de la base pendant 30 min, alertes et nouvel essai automatique | ✅ |
@@ -43,13 +42,12 @@ Workspace Cargo en Rust :
 |---|---|
 | `crates/core` (`rackline-core`) | Modèle, configuration, coffre, comptes et annuaire du serveur RackLine, base, cache hors ligne, arborescence, espace de travail, métriques de ce poste, client SSH, SFTP, métriques des hôtes, tunnel WireGuard, page de statut (sondes, historique, incidents) |
 | `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal, `rl status` et son serveur web (`--serve`), le serveur RackLine (`rl serveur`) |
-| `crates/gui` (`rackline-gui`) | Binaire `rackline-gui` : l'interface graphique (Tauri 2, xterm.js) |
 
 ## Installation
 
 ### Dépendances de compilation
 
-Deux scripts installent tout ce qu'il faut pour compiler la TUI et la GUI : outils de compilation C/C++, bibliothèques de la GUI (Tauri) et Rust 1.89 minimum via rustup. Ce qui est déjà présent est sauté.
+Deux scripts installent tout ce qu'il faut pour compiler Rackline : outils de compilation C/C++ et Rust 1.89 minimum via rustup. Ce qui est déjà présent est sauté.
 
 Linux (Debian, Ubuntu, Fedora, AlmaLinux / Rocky / RHEL, Arch, openSUSE, Alpine), avec votre utilisateur habituel (les paquets passent par sudo) :
 
@@ -65,7 +63,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install-deps.ps1
 # -Tests : MariaDB Server, -SansRust, -DryRun : affiche sans exécuter
 ```
 
-Sous Windows, le script installe Visual Studio Build Tools (outils C++ et SDK Windows), le runtime WebView2 et rustup (chaîne `stable-msvc`). Ouvrez une nouvelle console ensuite pour que `cargo` soit dans le PATH.
+Sous Windows, le script installe Visual Studio Build Tools (outils C++ et SDK Windows) et rustup (chaîne `stable-msvc`). Ouvrez une nouvelle console ensuite pour que `cargo` soit dans le PATH.
 
 ### Paquets prêts à l'emploi
 
@@ -73,21 +71,20 @@ Chaque version publiée sur la page [Releases](https://github.com/Zerbaib/RackLi
 
 | Fichier | Contenu |
 |---|---|
-| `rackline-<version>-linux-x86_64.tar.gz` | `rackline`, `rl` et `rackline-gui`, avec le README et le CHANGELOG |
-| `Rackline_<version>_amd64.deb`, `Rackline-<version>-1.x86_64.rpm`, `Rackline_<version>_amd64.AppImage` | Debian/Ubuntu et Fedora/Alma : `rackline`, `rl` et `rackline-gui` dans `/usr/bin` ; AppImage : la GUI seule, autonome |
-| `rackline-<version>-windows-x86_64.zip` | `rackline.exe`, `rl.exe` et `rackline-gui.exe` |
-| `Rackline_<version>_x64-setup.exe` | l'installeur Windows de la GUI |
+| `rackline-<version>-linux-x86_64.tar.gz` | `rackline` et `rl`, avec le README et le CHANGELOG |
+| `rackline_<version>_amd64.deb`, `rackline-<version>-1.x86_64.rpm` | Debian/Ubuntu et Fedora/Alma : `rackline` et `rl` dans `/usr/bin` |
+| `rackline-<version>-windows-x86_64.zip` | `rackline.exe` et `rl.exe` |
 | `SHA256SUMS` | les empreintes de tous les fichiers |
 
 Pour publier une version (sur `main`, après fusion de `dev`) :
 
 ```sh
-# 1. même numéro dans Cargo.toml ([workspace.package]) et crates/gui/tauri.conf.json
+# 1. le numéro de version dans Cargo.toml ([workspace.package])
 # 2. une section "## v1.2.0" (ou "## v1.2") dans le CHANGELOG : elle devient la note de version
 git tag v1.2.0 && git push origin v1.2.0
 ```
 
-Le workflow `Release` vérifie que le tag correspond aux numéros de version, compile sous Linux et Windows, puis crée la release avec tous les fichiers. Il tourne aussi à la main (onglet Actions) ou sur une PR qui le modifie : il produit alors les fichiers en artefacts sans rien publier.
+Le workflow `Release` vérifie que le tag correspond au numéro de version, compile sous Linux et Windows, puis crée la release avec tous les fichiers. Il tourne aussi à la main (onglet Actions) ou sur une PR qui le modifie : il produit alors les fichiers en artefacts sans rien publier.
 
 ### Dépôt APT (Debian, Ubuntu)
 
@@ -104,7 +101,7 @@ sudo apt install rackline        # remplace aussi un .deb installé à la main
 
 L'adresse `zerbaib.github.io/RackLine` redirige vers `zerbaib.fr` : utiliser directement `https://zerbaib.fr/RackLine`, car apt refuse une redirection de HTTPS vers HTTP.
 
-Ensuite, `sudo apt update && sudo apt upgrade` installe chaque nouvelle version de Rackline (`rackline`, `rl` et `rackline-gui`). Le dépôt garde les 5 dernières versions : `sudo apt install rackline=1.2.3` revient à une version précédente.
+Ensuite, `sudo apt update && sudo apt upgrade` installe chaque nouvelle version de Rackline (`rackline` et `rl`). Le dépôt garde les 5 dernières versions : `sudo apt install rackline=1.2.3` revient à une version précédente.
 
 Le dépôt est construit par `scripts/depot-apt.sh` (distribution `stable`, composant `main`, fichiers `InRelease` et `Release.gpg` signés) dans le job « Dépôt APT » du workflow `Release`, qui l'installe puis le met à jour avec apt avant de le pousser sur la branche `gh-pages`. Hors tag, il est construit et testé avec une clé jetable, sans rien publier.
 
@@ -127,7 +124,6 @@ Après le premier tag publié, activer Pages : Settings > Pages > « Deploy from
 
 ```sh
 cargo install --path crates/tui      # installe rackline et rl
-cargo install --path crates/gui      # installe rackline-gui
 rackline                             # premier lancement : assistant de configuration
 ```
 
@@ -163,6 +159,7 @@ Arbre des hôtes à gauche, onglets et fiche de l'hôte à droite, barre d'état
 | `r` | Renommer ou déplacer la catégorie |
 | `[` `]` | Monter / descendre la catégorie |
 | `d` | Supprimer (avec confirmation) |
+| `o` | Oublier l'empreinte SSH de l'hôte (après une réinstallation) |
 | `v` | Coffre : identifiants et clés SSH |
 | `S` | Réglages : tunnel WireGuard, délai de verrouillage |
 | `I` | Importer des hôtes (`~/.ssh/config`, mRemoteNG) |
@@ -187,23 +184,21 @@ Dans les formulaires : `Tab` / `↓` champ suivant, `←` `→` pour les listes 
 
 ## Sessions SSH
 
-`↵` (TUI) ou un double-clic (GUI) ouvre une session SSH dans un nouvel onglet. Le client est intégré (russh) : pas besoin d'OpenSSH sur le poste, sous Linux comme sous Windows.
+`↵` ouvre une session SSH dans un nouvel onglet. Le client est intégré (russh) : pas besoin d'OpenSSH sur le poste, sous Linux comme sous Windows.
 
 - **Authentification :** la clé SSH de la fiche d'abord, puis le mot de passe de l'identifiant. L'utilisateur est celui de l'identifiant (`root` sans identifiant).
-- **Empreintes :** à la première connexion, l'empreinte de l'hôte (`SHA256:…`) est enregistrée en base et affichée. Ensuite, une empreinte différente bloque la connexion. Si l'hôte a été réinstallé, on oublie l'ancienne empreinte (bouton « Oublier l'empreinte » dans la fiche GUI) puis on se reconnecte.
+- **Empreintes :** à la première connexion, l'empreinte de l'hôte (`SHA256:…`) est enregistrée en base et affichée. Ensuite, une empreinte différente bloque la connexion. Si l'hôte a été réinstallé, on oublie l'ancienne empreinte (touche `o` sur l'hôte) puis on se reconnecte.
 - **Terminal :** pseudo-terminal `xterm-256color`, couleurs, taille suivie quand la fenêtre change. Dans la TUI, toutes les touches vont au shell sauf `Alt+1..9` (onglets), `Alt+X` (fermer), `Alt+S` (vue divisée) et `Alt+O` (autre cadre).
 - **Verrouillage :** les sessions déjà ouvertes restent actives ; on ne peut plus en ouvrir sans déverrouiller.
 - **Algorithmes :** les plus sûrs sont proposés en premier (curve25519, chacha20-poly1305, AES-GCM, AES-CTR, HMAC-SHA2). Pour les équipements anciens (RouterOS, Cisco IOS, SwOS…), AES-CBC, HMAC-SHA1, Diffie-Hellman et ECDH restent acceptés en dernier recours.
 
-| TUI | GUI |
-|---|---|
-| ![Session SSH dans la TUI](docs/captures/tui-ssh.png) | ![Session SSH dans la GUI](docs/captures/gui-ssh.png) |
+![Session SSH dans la TUI](docs/captures/tui-ssh.png)
 
 ## Import d'hôtes
 
 Les hôtes existants se reprennent depuis `~/.ssh/config` ou depuis un export mRemoteNG (`confCons.xml`).
 
-- **TUI :** touche `I`. **GUI :** bouton « ⇩ » à côté de « + Catégorie ».
+- Touche `I`.
 - On choisit la source, le fichier et la catégorie cible (la racine par défaut).
 - **`~/.ssh/config` :** un hôte par bloc `Host`. Les jokers (`Host *`), `Match` et `Include` sont ignorés. `HostName`, `Port`, `User` et le premier `IdentityFile` sont repris. Un `ProxyJump` est signalé dans les notes, sans être repris.
 - **mRemoteNG :** les connexions SSH1/SSH2 sont reprises, les autres protocoles (RDP, VNC…) sont ignorés. Les dossiers deviennent des sous-catégories, et la description va dans les notes. Un fichier entièrement chiffré est refusé : il faut l'exporter sans chiffrement complet.
@@ -212,35 +207,27 @@ Les hôtes existants se reprennent depuis `~/.ssh/config` ou depuis un export mR
 - **Ce qui n'est jamais importé :** les mots de passe. Un hôte dont le nom existe déjà est ignoré, donc on peut relancer l'import sans créer de doublons.
 
 ![TUI : import mRemoteNG](docs/captures/tui-import.png)
-
-![GUI : après import](docs/captures/gui-import.png)
 ## Vue divisée
 
 Deux onglets s'affichent côte à côte : par exemple un shell et le SFTP du même hôte, ou deux routeurs à comparer.
 
-- **TUI :** `Alt+S` active ou coupe la vue divisée, même depuis un shell. L'onglet actif s'affiche avec l'onglet de session suivant. `Alt+O` passe d'un cadre à l'autre, et le cadre actif est marqué ● avec une bordure colorée. Les terminaux sont redimensionnés à la demi-largeur.
-- **GUI :** bouton « ◫ Diviser ». Un clic dans un cadre lui donne le focus, souligné en couleur.
+- `Alt+S` active ou coupe la vue divisée, même depuis un shell. L'onglet actif s'affiche avec l'onglet de session suivant. `Alt+O` passe d'un cadre à l'autre, et le cadre actif est marqué ● avec une bordure colorée. Les terminaux sont redimensionnés à la demi-largeur.
 
 ![TUI : vue divisée](docs/captures/tui-vue-divisee.png)
-
-![GUI : shell et SFTP côte à côte](docs/captures/gui-vue-divisee.png)
 
 ## Transferts de fichiers (SFTP)
 
 Chaque hôte peut s'ouvrir en SFTP dans un onglet, sur la même connexion vérifiée qu'un shell (même empreinte, mêmes identifiants, même tunnel le cas échéant).
 
-- **TUI :** touche `f` sur un hôte. `↵` ouvre un dossier ou récupère un fichier, `⌫` remonte, `u` envoie un fichier local, `m` crée un dossier, `r` renomme, `x` supprime (avec confirmation), `F5` actualise. Les fichiers récupérés vont dans le dossier Téléchargements (sinon le dossier personnel).
-- **GUI :** bouton « ⇅ SFTP » de la barre des onglets. Double-clic pour ouvrir un dossier ou récupérer un fichier, boutons « + Dossier » et « Envoyer », actions ⤓ ✎ ✕ au survol d'une ligne, et glisser-déposer de fichiers pour les envoyer.
-- Les transferts se font par blocs, sans charger le fichier en mémoire (TUI).
+- Touche `f` sur un hôte. `↵` ouvre un dossier ou récupère un fichier, `⌫` remonte, `u` envoie un fichier local, `m` crée un dossier, `r` renomme, `x` supprime (avec confirmation), `F5` actualise. Les fichiers récupérés vont dans le dossier Téléchargements (sinon le dossier personnel).
+- Les transferts se font par blocs, sans charger le fichier en mémoire.
 - Coffre verrouillé : la connexion SFTP reste ouverte, mais aucune opération n'est possible avant le déverrouillage.
 
 ![TUI : onglet SFTP](docs/captures/tui-sftp.png)
 
-![GUI : onglet SFTP](docs/captures/gui-sftp.png)
-
 ## Métriques des hôtes
 
-Quand on sélectionne un hôte, Rackline relève ses métriques **sans agent**, par SSH, avec l'identifiant ou la clé de sa fiche. Le relevé se fait en fond et se renouvelle après une minute (`m` dans la TUI, « ↻ rafraîchir » dans la GUI pour forcer). La pastille de l'hôte dans l'arbre passe au vert quand il répond, au rouge s'il échoue.
+Quand on sélectionne un hôte, Rackline relève ses métriques **sans agent**, par SSH, avec l'identifiant ou la clé de sa fiche. Le relevé se fait en fond et se renouvelle après une minute (`m` pour forcer). La pastille de l'hôte dans l'arbre passe au vert quand il répond, au rouge s'il échoue.
 
 | Type | Comment | Ce qui remonte |
 |---|---|---|
@@ -251,9 +238,7 @@ Quand on sélectionne un hôte, Rackline relève ses métriques **sans agent**, 
 
 Rien n'est installé sur les hôtes et la même commande sert pour toutes les distributions. La première connexion enregistre l'empreinte SSH, comme une session.
 
-| TUI | GUI |
-|---|---|
-| ![Métriques dans la TUI](docs/captures/tui-metriques.png) | ![Métriques dans la GUI](docs/captures/gui-metriques.png) |
+![Métriques dans la TUI](docs/captures/tui-metriques.png)
 
 ## Vue d'ensemble : `rl status`
 
@@ -294,16 +279,16 @@ C'est la seule sous-commande : `rackline` seul lance toujours la TUI. Avec `--se
 
 Rien d'interne n'est publié : ni adresse, ni nom d'hôte, ni message d'erreur brut. Chaque hôte est privé tant qu'il n'est pas publié, sous un **nom public** et dans un **groupe public**. Les raisons d'échec sont génériques (« délai dépassé », « connexion refusée », « HTTP 502 », « mot-clé absent »…).
 
-### Réglages (TUI et GUI)
+### Réglages
 
 Tout vit dans la base : le service relit les réglages à chaque tour, sans redémarrer.
 
-| TUI : touche `P` | GUI : ⚙ Réglages › Page de statut |
-|---|---|
-| ![Page de statut dans la TUI](docs/captures/tui-statut.png) | ![Page de statut dans la GUI](docs/captures/gui-statut.png) |
+Touche `P`.
+
+![Page de statut dans la TUI](docs/captures/tui-statut.png)
 
 - **Réglages de la page** : titre, sous-titre, intervalle (10 s à 1 h), historique (1 à 365 jours), nombre d'incidents affichés, latence affichée ou masquée.
-- **Hôtes** : `p` (ou Espace) publie ou retire un hôte, `↵` choisit son nom et son groupe publics. Le formulaire d'un hôte (`a`, `e`, ou la GUI) a aussi les champs « Page publique », « Nom public » et « Groupe public ».
+- **Hôtes** : `p` (ou Espace) publie ou retire un hôte, `↵` choisit son nom et son groupe publics. Le formulaire d'un hôte (`a`, `e`) a aussi les champs « Page publique », « Nom public » et « Groupe public ».
 - **Sondes web** : `a` ajoute, `↵` modifie, `d` supprime (avec son historique).
 
 ### Lancer le service
@@ -410,9 +395,7 @@ Pour un bot (Discord…) qui gère les alertes : toutes les réponses sont en JS
 
 Une même commande lancée sur plusieurs machines à la fois, par SSH, avec l'utilisateur et l'identifiant de chaque fiche. Les sorties arrivent en direct dans un onglet de résultats.
 
-| TUI | GUI |
-|---|---|
-| ![Commande groupée, TUI](docs/captures/commandes-tui-resultats.png) | ![Commande groupée, GUI](docs/captures/commandes-gui-resultats.png) |
+![Commande groupée, TUI](docs/captures/commandes-tui-resultats.png)
 
 - **Cibles** : les hôtes cochés ; sinon l'hôte choisi ; sinon tous les hôtes de la catégorie choisie (sous-catégories comprises).
 - **Réglages** : nombre d'exécutions en parallèle (1, 2, 4, 8 ou 16, 4 par défaut) et délai maximal par machine (30 s à 30 min, 10 min par défaut).
@@ -432,15 +415,11 @@ Une même commande lancée sur plusieurs machines à la fois, par SSH, avec l'ut
 | `s` | enregistrer les sorties dans le dossier local |
 | `Échap` / `w` | fermer l'onglet de résultats |
 
-Dans la GUI, chaque hôte et chaque catégorie a une case à cocher ; le cadre « N machines cochées » propose « ⚡ Lancer une commande… » et « Tout décocher ».
-
 ## Sauvegarde chiffrée
 
-Toute la configuration du parc tient dans un fichier `.rlbak`, chiffré avec un mot de passe propre à la sauvegarde. Il ne dépend ni de la base ni du mot de passe maître : il se restaure sur une autre installation, avec une autre base. Touche `B` dans la TUI, bouton « ⇪ Sauvegarde » dans la GUI.
+Toute la configuration du parc tient dans un fichier `.rlbak`, chiffré avec un mot de passe propre à la sauvegarde. Il ne dépend ni de la base ni du mot de passe maître : il se restaure sur une autre installation, avec une autre base. Touche `B`.
 
-| TUI | GUI |
-|---|---|
-| ![Export, TUI](docs/captures/sauvegarde-tui-export.png) | ![Sauvegarde, GUI](docs/captures/sauvegarde-gui.png) |
+![Export, TUI](docs/captures/sauvegarde-tui-export.png)
 
 **Exporter**
 
@@ -452,7 +431,7 @@ Toute la configuration du parc tient dans un fichier `.rlbak`, chiffré avec un 
 
 ![Restauration, TUI](docs/captures/sauvegarde-tui-restauration.png)
 
-- Le fichier et son mot de passe affichent d'abord la date, la machine d'origine, le contenu et un aperçu de ce qui va changer. Rien n'est écrit avant la confirmation (second `↵` dans la TUI, bouton « Restaurer » dans la GUI).
+- Le fichier et son mot de passe affichent d'abord la date, la machine d'origine, le contenu et un aperçu de ce qui va changer. Rien n'est écrit avant la confirmation (second `↵`).
 - **Fusionner** : ajoute ce qui manque et garde l'existant tel quel. Un hôte, un identifiant, une clé ou un profil déjà présent sous le même nom est laissé de côté ; une catégorie de même nom sous le même parent est réutilisée.
 - **Remplacer tout** : pour chaque sorte d'éléments présente dans la sauvegarde, l'existant est d'abord effacé, puis la sauvegarde est restaurée.
 - Les secrets sont rechiffrés avec la clé du coffre de la base de destination. Les liens d'un hôte (identifiant, clé SSH, profil WireGuard) passent par les noms : un hôte restauré se rattache aussi à un identifiant déjà présent.
@@ -463,42 +442,12 @@ Toute la configuration du parc tient dans un fichier `.rlbak`, chiffré avec un 
 
 - système (distribution lue dans `/etc/os-release`, ou version de Windows), noyau, modèle de CPU, uptime, charge moyenne ;
 - CPU global et par thread, RAM, swap, occupation de chaque disque ;
-- débit de chaque interface réseau (historique de 60 s dans la TUI) ;
+- débit de chaque interface réseau (historique de 60 s) ;
 - capteurs : température CPU, NVMe et GPU, ventilateurs, consommation du processeur (RAPL).
 
 La collecte passe par `sysinfo` et marche sous Linux (Debian, Ubuntu, AlmaLinux, Proxmox…) comme sous Windows. Les ventilateurs et la consommation RAPL ne sont lus que sous Linux ; sous Windows, la charge moyenne n'existe pas. Un capteur absent (machine virtuelle par exemple) n'est simplement pas affiché. Les métriques se rafraîchissent toutes les 2 s et sont masquées quand le coffre est verrouillé.
 
-| TUI | GUI |
-|---|---|
-| ![Ce poste dans la TUI](docs/captures/tui-ce-poste.png) | ![Ce poste dans la GUI](docs/captures/gui-ce-poste.png) |
-
-## GUI
-
-La GUI (`rackline-gui`) reprend les mêmes données que la TUI, dans une fenêtre : arbre des hôtes à gauche (glisser-déposer pour déplacer un hôte), terminaux xterm.js en onglets au centre, fiche de l'hôte à droite. Elle se verrouille comme la TUI, après le même délai d'inactivité.
-
-| Raccourci | Action |
-|---|---|
-| `Ctrl+K` | Rechercher un hôte (`Ctrl+Maj+K` depuis un terminal) |
-| `Ctrl+L` | Verrouiller (`Ctrl+Maj+L` depuis un terminal) |
-| `Alt+N` | Nouvel hôte |
-| Double-clic | Ouvrir une session SSH sur l'hôte |
-| `Entrée` | Se reconnecter dans un onglet fermé |
-
-![GUI](docs/captures/gui-principal.png)
-
-| Verrouillage | Ajout d'un hôte |
-|---|---|
-| ![Verrouillage](docs/captures/gui-verrou.png) | ![Ajout](docs/captures/gui-hote.png) |
-
-| Coffre | Réglages |
-|---|---|
-| ![Coffre](docs/captures/gui-coffre.png) | ![Réglages](docs/captures/gui-reglages.png) |
-
-Sous Linux, la compilation demande WebKitGTK :
-
-```sh
-sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libsoup-3.0-dev
-```
+![Ce poste dans la TUI](docs/captures/tui-ce-poste.png)
 
 ## Tunnel WireGuard
 
@@ -507,19 +456,17 @@ Le tunnel est **optionnel et désactivé par défaut** : quand Rackline tourne s
 Il est monté entièrement en espace utilisateur, **sans droits root ni interface réseau** : boringtun chiffre les paquets WireGuard (UDP vers le pair), une pile TCP/IP virtuelle (smoltcp) tourne à l'intérieur du tunnel, et chaque destination est exposée sur un port local `127.0.0.1` que sqlx et le client SSH utilisent comme un serveur ordinaire.
 
 - **Ce qui passe par le tunnel :** MariaDB, les sessions SSH et les métriques des hôtes, dès que leur adresse IPv4 est dans `AllowedIPs`. Les autres adresses restent en direct.
-- **Réglages :** touche `S` dans la TUI, ⚙ dans la GUI. Adresse dans le tunnel, clé publique et endpoint du pair, AllowedIPs, keepalive.
+- **Réglages :** touche `S`. Adresse dans le tunnel, clé publique et endpoint du pair, AllowedIPs, keepalive.
 - **Clé privée :** collez-la en base64, ou tapez `générer` pour créer une nouvelle paire. Elle est chiffrée dans le fichier local, et la clé publique à déclarer chez le pair s'affiche dans les réglages.
 - **Clé pré-partagée (`PresharedKey`) :** optionnelle, à remplir seulement si le pair en donne une ; sans elle, ou avec une autre, aucune poignée de main n'aboutit. Elle est chiffrée dans le fichier local comme la clé privée. Champ vide : la clé enregistrée est gardée ; `aucune` : elle est retirée.
-- **Import d'un fichier `.conf` :** si l'administrateur du pair vous donne un fichier WireGuard standard (`[Interface]` / `[Peer]`), « ⇩ Importer un fichier .conf » dans la GUI, ou le chemin dans le champ « Fichier .conf » puis `F3` dans la TUI, remplit tous les champs (clé privée et clé pré-partagée comprises). Seul le premier `[Peer]` est lu, et les adresses IPv6 sont ignorées. Vérifiez puis enregistrez.
+- **Import d'un fichier `.conf` :** si l'administrateur du pair vous donne un fichier WireGuard standard (`[Interface]` / `[Peer]`), le chemin dans le champ « Fichier .conf » puis `F3` remplit tous les champs (clé privée et clé pré-partagée comprises). Seul le premier `[Peer]` est lu, et les adresses IPv6 sont ignorées. Vérifiez puis enregistrez.
 - **Sans joindre la base :** quand la base n'est joignable qu'à travers le tunnel, on le règle avant d'y accéder.
-  - **Au premier lancement :** cochez « Passer par un tunnel WireGuard » dans la GUI, ou passez le tunnel à « activé » dans la TUI. Collez la clé privée ou générez-la ; la clé publique à déclarer chez le pair s'affiche. « Tester la connexion » (`F2` dans la TUI) vérifie la poignée de main puis la base avant de créer le coffre.
-  - **Sur l'écran de verrouillage :** tapez le mot de passe maître puis « ⚙ Réglages du tunnel » (`F2` dans la TUI). Seul le coffre local est ouvert ; « Enregistrer et déverrouiller » monte ensuite le tunnel et joint la base.
+  - **Au premier lancement :** passez le tunnel à « activé ». Collez la clé privée ou générez-la ; la clé publique à déclarer chez le pair s'affiche. `F2` (tester la connexion) vérifie la poignée de main puis la base avant de créer le coffre.
+  - **Sur l'écran de verrouillage :** tapez le mot de passe maître puis `F2` (réglages du tunnel). Seul le coffre local est ouvert ; `↵` enregistre, monte ensuite le tunnel et joint la base.
 - **Quand il s'applique :** au prochain déverrouillage. Le verrouillage libère le tunnel, mais les sessions SSH ouvertes à travers lui continuent.
 - **État :** la barre du haut affiche `● wg 10.66.0.2 · poignée il y a 12 s` quand le tunnel est actif, `◌ … sans poignée de main` si le pair ne répond pas, et `○ direct` quand il est désactivé.
 
 ![TUI : session SSH à travers le tunnel](docs/captures/tui-tunnel.png)
-
-![GUI : session et métriques à travers le tunnel](docs/captures/gui-tunnel.png)
 
 Côté pair (serveur WireGuard du site), il suffit de déclarer Rackline comme un client ordinaire :
 
@@ -536,9 +483,9 @@ Si MariaDB ne répond plus, Rackline continue avec son cache au lieu de s'arrêt
 
 - **Le cache :** une copie de la base (catégories, hôtes, identifiants, clés SSH, empreintes), rafraîchie chaque minute tant que la base répond. Elle est écrite à côté de la configuration (`cache.rlc`, droits `0600`), chiffrée avec la clé du coffre local ; les secrets y restent en plus chiffrés avec la clé de la base, comme dans MariaDB.
 - **Pendant 30 minutes** après le dernier contact avec la base : la liste des hôtes, les connexions SSH, le SFTP, les métriques et les commandes groupées marchent depuis le cache. Les modifications (ajout, édition, suppression, import, restauration) sont refusées. Une empreinte apprise pendant ce temps est gardée dans le cache.
-- **Nouvel essai :** toutes les 30 s tant que le cache est valide, puis toutes les 5 min une fois expiré. On peut réessayer tout de suite (`R` dans la TUI, « ↻ Réessayer » dans la GUI).
+- **Nouvel essai :** toutes les 30 s tant que le cache est valide, puis toutes les 5 min une fois expiré. On peut réessayer tout de suite (`R`).
 - **Cache expiré :** la liste des hôtes disparaît et plus aucune connexion ne s'ouvre. Les sessions déjà ouvertes restent actives.
-- **Alertes :** une alerte s'affiche quand la base tombe, quand le cache expire et quand la base revient (le cache est alors resynchronisé). Un bandeau sous la barre du haut donne l'état et l'heure du prochain essai, et le journal (`J` dans la TUI, bouton « Journal » dans la GUI) garde l'historique.
+- **Alertes :** une alerte s'affiche quand la base tombe, quand le cache expire et quand la base revient (le cache est alors resynchronisé). Un bandeau sous la barre du haut donne l'état et l'heure du prochain essai, et le journal (`J`) garde l'historique.
 - **Au lancement :** si la base est déjà injoignable, le déverrouillage marche avec le cache s'il a moins de 30 minutes.
 
 ## Configuration locale
@@ -577,7 +524,7 @@ Le fichier est écrit avec les droits `0600`. Il ne contient aucun secret en cla
 
 Un `rl serveur` posé sur le LAN, à côté de MariaDB, exposé en HTTPS derrière un reverse proxy. Chaque PC ne connaît que l'adresse du serveur, un identifiant et un mot de passe ; la base, le tunnel WireGuard et les hôtes restent côté serveur. Le mode « base directe » reste disponible pour une installation sur un seul poste.
 
-> En cours : le serveur, son API, le relais SSH et le mode serveur du cœur sont prêts ; les écrans de connexion de la TUI et de la GUI arrivent dans la prochaine version.
+> En cours : le serveur, son API, le relais SSH et le mode serveur du cœur sont prêts ; les écrans de connexion de la TUI arrivent dans la prochaine version.
 
 ### Lancer le serveur
 
@@ -740,7 +687,7 @@ cargo install cargo-llvm-cov
 cargo llvm-cov --workspace --summary-only --ignore-filename-regex '(main\.rs|testing\.rs)$'
 ```
 
-La TUI est testée sur un terminal virtuel (`ratatui::backend::TestBackend`) avec des scénarios clavier complets. La logique de la GUI est dans `crates/gui/src/api.rs`, testée sans fenêtre ; `main.rs` ne fait que relier les commandes Tauri. La CI (job **Build et tests**) compile tout le workspace, vérifie le formatage et clippy, lance les tests avec une MariaDB de test et échoue sous 95 % de couverture. Une PR vers `main` ne peut être mergée que si ce job est vert. Un second job compile tout sous Windows et y lance les tests du core et de la TUI.
+La TUI est testée sur un terminal virtuel (`ratatui::backend::TestBackend`) avec des scénarios clavier complets. La CI (job **Build et tests**) compile tout le workspace, vérifie le formatage et clippy, lance les tests avec une MariaDB de test et échoue sous 95 % de couverture. Une PR vers `main` ne peut être mergée que si ce job est vert. Un second job compile tout sous Windows et y lance les tests du core et de la TUI.
 
 ## Sécurité
 
