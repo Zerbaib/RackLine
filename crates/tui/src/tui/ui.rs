@@ -1026,7 +1026,7 @@ fn draw_help(f: &mut Frame) {
         ("e", "éditer l'hôte"),
         ("r", "renommer / déplacer la catégorie"),
         ("d", "supprimer"),
-        ("o", "oublier l'empreinte SSH de l'hôte (réinstallé)"),
+        ("o", "oublier l'empreinte SSH de l'hôte"),
         ("[ / ]", "monter / descendre la catégorie"),
         ("v", "coffre : identifiants et clés SSH"),
         ("S", "réglages : tunnel WireGuard, verrouillage"),

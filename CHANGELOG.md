@@ -8,7 +8,7 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
-## v1.9.59 (02/01/2027)
+## v1.9.60 (02/01/2027)
 
 ```diff
 -) serveur - serveur avec comptes (rl serveur), son API, son relais SSH et son annuaire, jamais publiés sur main;
@@ -16,7 +16,7 @@ Chaque ligne suit le format `X) partie - description;` :
 ~) cœur - dépendances HTTP et WebSocket retirées;
 -) doc - README : section du serveur RackLine;
 ~) cœur - calcul de pourcentage simplifié (clippy 1.101);
-~) version - 1.9.59;
+~) version - 1.9.60;
 ```
 
 ## v1.9.56 (02/01/2027)
