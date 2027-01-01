@@ -54,7 +54,7 @@ pub enum Error {
     /// L'hôte présente une clé différente de celle enregistrée : connexion
     /// refusée (attaque possible ou hôte réinstallé).
     #[error(
-        "empreinte SSH changée ({0}) : connexion refusée. Si l'hôte a été réinstallé, oubliez l'ancienne empreinte puis reconnectez-vous"
+        "empreinte SSH changée ({0}) : connexion refusée. Si l'hôte a été réinstallé, oubliez l'ancienne empreinte (touche o) puis reconnectez-vous"
     )]
     HostKeyChanged(String),
 }

@@ -1020,7 +1020,7 @@ fn draw_confirm(f: &mut Frame, q: &str) {
 }
 
 fn draw_help(f: &mut Frame) {
-    let area = centered(f.area(), 58, 28);
+    let area = centered(f.area(), 58, 29);
     f.render_widget(Clear, area);
     let keys = [
         ("↑/↓ j/k", "se déplacer"),
@@ -1039,6 +1039,7 @@ fn draw_help(f: &mut Frame) {
         ("e", "éditer l'hôte"),
         ("r", "renommer / déplacer la catégorie"),
         ("d", "supprimer"),
+        ("o", "oublier l'empreinte SSH de l'hôte (réinstallé)"),
         ("[ / ]", "monter / descendre la catégorie"),
         ("v", "coffre : identifiants et clés SSH"),
         ("P", "page de statut publique : hôtes publiés, sondes web"),

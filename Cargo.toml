@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/tui", "crates/gui"]
-default-members = ["crates/core", "crates/tui", "crates/gui"]
+members = ["crates/core", "crates/tui"]
+default-members = ["crates/core", "crates/tui"]
 
 [workspace.package]
-version = "1.9.49"
+version = "1.9.50"
 edition = "2024"
 license = "MIT"
 authors = ["Hugo Hennetin <Zerbaib>"]

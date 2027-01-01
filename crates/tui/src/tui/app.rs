@@ -188,6 +188,8 @@ pub enum Confirm {
     DeleteCategory(Id),
     DeleteCredential(Id),
     DeleteKey(Id),
+    /// Oublier les empreintes SSH enregistrées d'un hôte.
+    ForgetKeys(Id),
     /// SFTP : supprimer l'entrée sélectionnée.
     DeleteRemote,
     /// Commande groupée qui modifie les machines (voir `pending_batch`).

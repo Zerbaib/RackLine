@@ -1,6 +1,6 @@
 //! Interface terminal (`rackline tui`).
 //!
-//! Même découpage que la GUI : arbre des hôtes à gauche, onglets et fiche
+//! Arbre des hôtes à gauche, onglets et fiche
 //! de l'hôte à droite, barre d'état en bas.
 
 mod app;
@@ -552,7 +552,13 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
                 let back_to_vault =
                     matches!(action, Confirm::DeleteCredential(_) | Confirm::DeleteKey(_));
                 let back_to_status = matches!(action, Confirm::DeleteProbe(_));
+                let done = if matches!(action, Confirm::ForgetKeys(_)) {
+                    "Empreinte oubliée : la prochaine connexion enregistrera la nouvelle."
+                } else {
+                    "Supprimé."
+                };
                 let r = match action {
+                    Confirm::ForgetKeys(id) => app.ws.db.forget_host_keys(id).await,
                     Confirm::DeleteHost(id) => app.ws.db.delete_host(id).await,
                     Confirm::DeleteCategory(id) => app.ws.db.delete_category(id).await,
                     Confirm::DeleteCredential(id) => app.ws.db.delete_credential(id).await,
@@ -561,7 +567,7 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
                     Confirm::DeleteRemote | Confirm::Batch => Ok(()),
                 };
                 app.status = match r {
-                    Ok(()) => "Supprimé.".into(),
+                    Ok(()) => done.into(),
                     Err(e) => e.to_string(),
                 };
                 let _ = app.reload().await;
@@ -793,7 +799,7 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
     }
     if matches!(
         k.code,
-        KeyCode::Char('a' | 'e' | 'c' | 'r' | 'd' | '[' | ']' | 'I') | KeyCode::Delete
+        KeyCode::Char('a' | 'e' | 'c' | 'r' | 'd' | '[' | ']' | 'I' | 'o') | KeyCode::Delete
     ) && !k.modifiers.contains(KeyModifiers::CONTROL)
         && app.offline_block()
     {
@@ -919,6 +925,14 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
             }
             _ => {}
         },
+        KeyCode::Char('o') => {
+            if let Some(h) = app.selected_host() {
+                app.mode = Mode::Confirm {
+                    question: format!("Oublier l'empreinte SSH de {} ?", h.name),
+                    action: Confirm::ForgetKeys(h.id),
+                }
+            }
+        }
         KeyCode::Enter | KeyCode::Char('t') => {
             if let Some(h) = app.selected_host().cloned() {
                 app.status = format!("Connexion à {}…", h.name);

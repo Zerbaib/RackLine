@@ -947,6 +947,15 @@ async fn ssh_empreinte_changee() {
         "{}",
         app.status
     );
+
+    // o : refusée, puis acceptée ; la connexion suivante réenregistre.
+    press(&mut app, &[k(KeyCode::Char('o')), k(KeyCode::Char('n'))]).await;
+    assert_eq!(app.ws.known_hosts(h.id).await.unwrap().len(), 1);
+    press(&mut app, &[k(KeyCode::Char('o')), k(KeyCode::Char('o'))]).await;
+    assert!(app.status.contains("Empreinte oubliée"), "{}", app.status);
+    assert!(app.ws.known_hosts(h.id).await.unwrap().is_empty());
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert_eq!(app.tabs.len(), 2);
 }
 
 #[test]
