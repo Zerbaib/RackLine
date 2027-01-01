@@ -1,9 +1,10 @@
 name: CI
 
+# Uniquement sur la PR dev → main (ouverture et nouveaux commits), pour
+# économiser les minutes : rien sur les push ni sur les PR vers dev.
 on:
-  push:
-    branches: [main, dev, "feat/**"]
   pull_request:
+    branches: [main]
 
 jobs:
   build-test:
@@ -25,6 +26,13 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
+      # Ce job est requis par main et GitHub compte un job sauté comme réussi :
+      # une PR venue d'une autre branche échoue donc ici, sans rien compiler.
+      - name: PR depuis dev uniquement
+        if: github.head_ref != 'dev' || github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::error::Les PR vers main doivent venir de dev"
+          exit 1
       - uses: actions/checkout@v4
       - name: Libérer de l'espace disque
         run: |
@@ -56,6 +64,7 @@ jobs:
 
   windows:
     name: Windows
+    if: github.head_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
