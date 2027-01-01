@@ -7,6 +7,7 @@ mod app;
 mod backup;
 mod batch;
 mod files;
+mod sites;
 pub mod status;
 mod term;
 mod ui;
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use rackline_core::Error;
 use rackline_core::config::{Config, TunnelInput};
-use rackline_core::workspace::Workspace;
+use rackline_core::workspace::{Monture, Workspace};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -105,15 +106,21 @@ async fn tui_loop<B: Backend>(
     mut select: Option<rackline_core::model::Id>,
 ) -> Result<()> {
     let mut sessions: Vec<app::Tab> = Vec::new();
+    // Gardés pendant le verrouillage : la passerelle, et le tunnel dont elle
+    // et les sessions ouvertes ont besoin.
+    let mut passerelle = None;
+    let mut monture: Option<Monture> = None;
     loop {
         let w = match ws.take() {
             Some(w) => w,
-            None => match unlock_screen(terminal, path, events).await? {
+            None => match unlock_screen(terminal, path, events, monture.take()).await? {
                 Some(w) => w,
                 None => return Ok(()),
             },
         };
         let mut app = App::new(w).await?;
+        app.passerelle = passerelle.take();
+        app.lancer_passerelle().await;
         if let Some(id) = select.take()
             && let Some(i) = app
                 .items
@@ -130,9 +137,13 @@ async fn tui_loop<B: Backend>(
         if app.quit {
             return Ok(());
         }
-        // Verrouillé : on oublie l'espace de travail (et donc les clés),
-        // mais on garde les sessions SSH déjà ouvertes.
+        // Verrouillé : on oublie l'espace de travail, mais on garde les
+        // sessions SSH déjà ouvertes et la passerelle vers les autres sites.
         sessions = app.tabs.drain(1..).collect();
+        passerelle = app.passerelle.take();
+        if passerelle.is_some() || !sessions.is_empty() {
+            monture = app.ws.monture();
+        }
         drop(app);
     }
 }
@@ -141,6 +152,7 @@ async fn unlock_screen<B: Backend>(
     terminal: &mut Terminal<B>,
     path: &Path,
     events: &mut impl Events,
+    monture: Option<Monture>,
 ) -> Result<Option<Workspace>> {
     let mut pw = Zeroizing::new(String::new());
     let mut error: Option<String> = None;
@@ -159,7 +171,8 @@ async fn unlock_screen<B: Backend>(
             }
             KeyCode::F(2) => match Config::open_local(path, &pw) {
                 Ok((config, key)) => {
-                    if let Some(w) = tunnel_screen(terminal, path, events, config, key, &pw).await?
+                    if let Some(w) =
+                        tunnel_screen(terminal, path, events, config, key, &pw, &monture).await?
                     {
                         return Ok(Some(w));
                     }
@@ -171,7 +184,7 @@ async fn unlock_screen<B: Backend>(
             KeyCode::Enter => {
                 error = Some("Déverrouillage…".into());
                 terminal.draw(|f| ui::draw_lock(f, pw.chars().count(), error.as_deref()))?;
-                match Workspace::open(path, &pw).await {
+                match Workspace::open_avec(path, &pw, monture.clone()).await {
                     Ok(w) => return Ok(Some(w)),
                     Err(Error::BadPassword) => error = Some("Mot de passe incorrect".into()),
                     Err(e) => error = Some(e.to_string()),
@@ -290,6 +303,7 @@ async fn tunnel_screen<B: Backend>(
     mut config: Config,
     key: rackline_core::vault::MasterKey,
     password: &str,
+    monture: &Option<Monture>,
 ) -> Result<Option<Workspace>> {
     let mut form = Form {
         kind: FormKind::Settings,
@@ -319,7 +333,7 @@ async fn tunnel_screen<B: Backend>(
                         .map_err(|e| e.to_string())?;
                     tunnel_note(&mut form, 0, &config, &key);
                     config.save(path).map_err(|e| e.to_string())?;
-                    Workspace::open(path, password)
+                    Workspace::open_avec(path, password, monture.clone())
                         .await
                         .map_err(|e| format!("Réglages enregistrés, mais : {e}"))
                 }
@@ -577,6 +591,7 @@ pub(crate) async fn handle_key(app: &mut App, k: KeyEvent) {
             KeyCode::Char('n') | KeyCode::Esc => Mode::Normal,
             _ => Mode::Confirm { question, action },
         },
+        Mode::Sites { selected } => sites::key(app, selected, k).await,
         Mode::Vault { selected } => {
             let n = app.vault_entries.len();
             match k.code {
@@ -787,6 +802,7 @@ async fn normal_key(app: &mut App, k: KeyEvent) {
         KeyCode::Char('L') => app.locked = true,
         KeyCode::Char('v') => app.mode = Mode::Vault { selected: 0 },
         KeyCode::Char('S') => app.mode = Mode::Form(app.settings_form()),
+        KeyCode::Char('N') => app.mode = sites::open(app).await,
         KeyCode::Char('I') => app.mode = Mode::Form(app.import_form()),
         KeyCode::Char('B') => app.mode = Mode::Form(app.backup_form(true).await),
         KeyCode::Char('[') | KeyCode::Char(']') => {

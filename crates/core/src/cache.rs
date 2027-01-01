@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
-use crate::model::{Category, Credential, Host, Id, KnownHost, SshKey};
+use crate::model::{Category, Credential, Host, Id, Instance, KnownHost, Site, SshKey};
 use crate::vault::{MasterKey, Sealed, VaultMeta};
 use crate::{Error, Result};
 
@@ -52,19 +52,26 @@ pub struct Snapshot {
     pub credentials: Vec<Credential>,
     pub ssh_keys: Vec<SshKey>,
     pub known_hosts: Vec<KnownHost>,
+    #[serde(default)]
+    pub sites: Vec<Site>,
+    #[serde(default)]
+    pub instances: Vec<Instance>,
 }
 
 impl Snapshot {
     /// Lit toute la base.
     pub async fn take(db: &Db) -> Result<Self> {
-        let (vault_meta, categories, hosts, credentials, ssh_keys, known_hosts) = tokio::try_join!(
-            db.vault_meta(),
-            db.categories(),
-            db.hosts(),
-            db.credentials(),
-            db.ssh_keys(),
-            db.all_known_hosts(),
-        )?;
+        let (vault_meta, categories, hosts, credentials, ssh_keys, known_hosts, sites, instances) =
+            tokio::try_join!(
+                db.vault_meta(),
+                db.categories(),
+                db.hosts(),
+                db.credentials(),
+                db.ssh_keys(),
+                db.all_known_hosts(),
+                db.sites(),
+                db.instances(),
+            )?;
         Ok(Self {
             taken: now(),
             vault_meta,
@@ -73,7 +80,28 @@ impl Snapshot {
             credentials,
             ssh_keys,
             known_hosts,
+            sites,
+            instances,
         })
+    }
+
+    /// Instances, vieillies du temps passé depuis la copie.
+    pub fn instances_agees(&self) -> Vec<Instance> {
+        let ecoule = (now() - self.taken).max(0);
+        let mut v = self.instances.clone();
+        for i in &mut v {
+            i.age += ecoule;
+        }
+        v
+    }
+
+    /// Retient des instances lues à l'instant.
+    pub fn noter_instances(&mut self, lues: &[Instance]) {
+        let ecoule = (now() - self.taken).max(0);
+        self.instances = lues.to_vec();
+        for i in &mut self.instances {
+            i.age -= ecoule;
+        }
     }
 
     /// Fichier du cache, à côté de la configuration.

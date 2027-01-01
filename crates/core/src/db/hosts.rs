@@ -7,8 +7,7 @@ use super::Db;
 use crate::model::{Host, Id, NewHost};
 use crate::{Error, Result};
 
-const COLUMNS: &str =
-    "id, category_id, name, address, port, kind, credential_id, ssh_key_id, wg_profile_id, notes";
+const COLUMNS: &str = "id, category_id, name, address, port, kind, credential_id, ssh_key_id, wg_profile_id, notes, site_id";
 
 fn row_to_host(r: MySqlRow) -> Result<Host> {
     let kind: String = r.get("kind");
@@ -23,6 +22,7 @@ fn row_to_host(r: MySqlRow) -> Result<Host> {
         ssh_key_id: r.get("ssh_key_id"),
         wg_profile_id: r.get("wg_profile_id"),
         notes: r.get("notes"),
+        site_id: r.get("site_id"),
     })
 }
 
@@ -76,8 +76,8 @@ impl Db {
     pub async fn create_host(&self, h: &NewHost) -> Result<Host> {
         validate(h)?;
         let id = sqlx::query(
-            "INSERT INTO hosts (category_id, name, address, port, kind, credential_id, ssh_key_id, wg_profile_id, notes)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO hosts (category_id, name, address, port, kind, credential_id, ssh_key_id, wg_profile_id, notes, site_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(h.category_id)
         .bind(h.name.trim())
@@ -88,6 +88,7 @@ impl Db {
         .bind(h.ssh_key_id)
         .bind(h.wg_profile_id)
         .bind(&h.notes)
+        .bind(h.site_id)
         .execute(self.pool())
         .await?
         .last_insert_id() as Id;
@@ -99,7 +100,7 @@ impl Db {
         validate(h)?;
         sqlx::query(
             "UPDATE hosts SET category_id = ?, name = ?, address = ?, port = ?, kind = ?,
-             credential_id = ?, ssh_key_id = ?, wg_profile_id = ?, notes = ? WHERE id = ?",
+             credential_id = ?, ssh_key_id = ?, wg_profile_id = ?, notes = ?, site_id = ? WHERE id = ?",
         )
         .bind(h.category_id)
         .bind(h.name.trim())
@@ -110,6 +111,7 @@ impl Db {
         .bind(h.ssh_key_id)
         .bind(h.wg_profile_id)
         .bind(&h.notes)
+        .bind(h.site_id)
         .bind(id)
         .execute(self.pool())
         .await?;

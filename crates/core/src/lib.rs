@@ -11,6 +11,7 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod import;
+pub mod lien;
 pub mod metrics;
 pub mod model;
 pub mod poste;

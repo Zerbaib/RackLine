@@ -2247,3 +2247,136 @@ async fn reglages_du_tunnel_au_verrouillage() {
         .unwrap();
     assert!(!Config::load(&path).unwrap().tunnel.enabled);
 }
+
+#[tokio::test]
+async fn site_du_poste_et_des_hotes() {
+    let Some(mut app) = app().await else { return };
+    // Sans site : rien dans la barre, écran vide qui explique quoi faire.
+    assert!(!draw(&app).contains('⇄'));
+    press(&mut app, &[k(KeyCode::Char('N'))]).await;
+    assert!(draw(&app).contains("Aucun site relié"));
+    press(&mut app, &[k(KeyCode::Enter), k(KeyCode::Esc)]).await;
+
+    // Réglages : port invalide, puis un site.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    press(&mut app, &[k(KeyCode::Char('S'))]).await;
+    let Mode::Form(f) = &mut app.mode else {
+        panic!()
+    };
+    f.fields[TUNNEL_FIELDS + 1].value = "Maison".into();
+    f.fields[TUNNEL_FIELDS + 2].value = "abc".into();
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(draw(&app).contains("port du lien invalide"));
+    let Mode::Form(f) = &mut app.mode else {
+        panic!()
+    };
+    f.fields[TUNNEL_FIELDS + 2].value = port.to_string();
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(matches!(app.mode, Mode::Normal), "{}", app.status);
+    for _ in 0..100 {
+        if app.passerelle.as_ref().unwrap().etat().site.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    app.ws.retry().await;
+    app.reload().await.unwrap();
+    assert!(draw(&app).contains("⇄ Maison · 0 relié(s)"));
+
+    // Une autre instance, en ligne mais injoignable, puis éteinte.
+    let bureau = app
+        .ws
+        .db
+        .announce_instance("b", "Bureau", "rpi", &["127.0.0.1:1".into()])
+        .await
+        .unwrap();
+    app.ws.retry().await;
+    press(&mut app, &[k(KeyCode::F(5))]).await;
+    assert!(draw(&app).contains("· 1 relié(s)"));
+    press(&mut app, &[k(KeyCode::Char('N'))]).await;
+    let i = app.instances.iter().position(|i| i.uid == "b").unwrap();
+    let moi = 1 - i;
+    app.mode = Mode::Sites { selected: moi };
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(draw(&app).contains("C'est ce poste."));
+    app.mode = Mode::Sites { selected: i };
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    let s = draw(&app);
+    assert!(
+        s.contains("✗ rpi") && s.contains("connexion refusée"),
+        "{s}"
+    );
+    assert!(s.contains("Passerelle de ce poste active"), "{s}");
+    press(&mut app, &[k(KeyCode::Char('d'))]).await;
+    assert!(draw(&app).contains("est en ligne"));
+    press(
+        &mut app,
+        &[
+            k(KeyCode::Up),
+            k(KeyCode::Down),
+            k(KeyCode::Down),
+            k(KeyCode::Esc),
+        ],
+    )
+    .await;
+
+    // Nouvel hôte : proposé ici, réglé sur l'autre site.
+    press(&mut app, &[k(KeyCode::Char('a'))]).await;
+    typ(&mut app, "pve2").await;
+    press(&mut app, &[k(KeyCode::Tab)]).await;
+    typ(&mut app, "192.168.50.10").await;
+    let Mode::Form(f) = &app.mode else { panic!() };
+    let site = f.fields.iter().position(|f| f.label == "Site").unwrap();
+    assert_eq!(f.fields[site].value, "Maison");
+    choose(&mut app, site, "Bureau").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert_eq!(app.selected_host().unwrap().site_id, Some(bureau.id));
+    assert!(draw(&app).contains("Bureau · par rpi ●"));
+    press(&mut app, &[k(KeyCode::Char('e'))]).await;
+    let Mode::Form(f) = &app.mode else { panic!() };
+    assert_eq!(f.fields[site].value, "Bureau");
+    choose(&mut app, site, "Maison").await;
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    assert!(draw(&app).contains("Maison (ici)"));
+
+    // Éteinte depuis longtemps : elle se retire de la liste.
+    app.ws.db.vieillir_instance("b", 3600).await.unwrap();
+    press(&mut app, &[k(KeyCode::Char('N'))]).await;
+    assert!(draw(&app).contains("vu il y a"));
+    let i = app.instances.iter().position(|i| i.uid == "b").unwrap();
+    app.mode = Mode::Sites { selected: i };
+    press(&mut app, &[k(KeyCode::Delete)]).await;
+    assert!(draw(&app).contains("rpi retiré."));
+    press(&mut app, &[k(KeyCode::Esc)]).await;
+
+    // Port occupé : l'erreur reste affichée dans le formulaire.
+    let pris = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    press(&mut app, &[k(KeyCode::Char('S'))]).await;
+    let Mode::Form(f) = &mut app.mode else {
+        panic!()
+    };
+    f.fields[TUNNEL_FIELDS + 2].value = pris.local_addr().unwrap().port().to_string();
+    press(&mut app, &[k(KeyCode::Enter)]).await;
+    let s = draw(&app);
+    assert!(s.contains("indisponible") && s.contains("voir N"), "{s}");
+}
+
+#[tokio::test]
+async fn passerelle_active_pendant_le_verrouillage() {
+    let Some(path) = config().await else { return };
+    testing::regler_poste(&path, MASTER, "Maison", None);
+    let mut t = terminal();
+    // Déverrouiller, verrouiller, déverrouiller, quitter.
+    let mut ev = script(vec![
+        text(MASTER),
+        vec![ev(KeyCode::Enter), ev(KeyCode::Char('L'))],
+        text(MASTER),
+        vec![ev(KeyCode::Enter), ev(KeyCode::Char('q'))],
+    ]);
+    tui_loop(&mut t, &path, &mut ev, None, None).await.unwrap();
+    assert!(screen(&t).contains("Maison"));
+}

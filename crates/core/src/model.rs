@@ -87,6 +87,9 @@ pub struct Host {
     pub ssh_key_id: Option<Id>,
     pub wg_profile_id: Option<Id>,
     pub notes: String,
+    /// Site où se trouve l'hôte (`None` : pas précisé).
+    #[serde(default)]
+    pub site_id: Option<Id>,
 }
 
 /// Hôte à créer (sans identifiant).
@@ -101,6 +104,36 @@ pub struct NewHost {
     pub ssh_key_id: Option<Id>,
     pub wg_profile_id: Option<Id>,
     pub notes: String,
+    /// Site où se trouve l'hôte (`None` : pas précisé).
+    #[serde(default)]
+    pub site_id: Option<Id>,
+}
+
+/// Site (maison, bureau…) relié par une ou plusieurs instances.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Site {
+    pub id: Id,
+    pub name: String,
+}
+
+/// Instance de Rackline qui relaie vers les hôtes de son site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Instance {
+    pub uid: String,
+    pub site_id: Id,
+    /// Nom de la machine.
+    pub name: String,
+    /// Où la joindre (`wg:` devant une adresse du tunnel WireGuard).
+    pub addresses: Vec<String>,
+    /// Secondes depuis son dernier signe de vie.
+    pub age: i64,
+}
+
+impl Instance {
+    /// Vrai si elle a donné signe de vie récemment.
+    pub fn online(&self) -> bool {
+        self.age <= crate::lien::EXPIRATION
+    }
 }
 
 /// Identifiant réutilisable (utilisateur + mot de passe chiffré).

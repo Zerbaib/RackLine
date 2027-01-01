@@ -21,6 +21,7 @@
 | Client SSH intégré, onglets, vérification des empreintes | ✅ |
 | Métriques sans agent (Linux, Proxmox, RouterOS) | ✅ |
 | Tunnel WireGuard intégré, optionnel (sans root ni interface réseau) | ✅ |
+| Lien entre sites : chaque instance relaie les autres vers les hôtes de son réseau | ✅ |
 | Transferts de fichiers SFTP | ✅ |
 | Import depuis `~/.ssh/config` et mRemoteNG | ✅ |
 | Vue divisée : deux sessions côte à côte | ✅ |
@@ -39,7 +40,7 @@ Workspace Cargo en Rust :
 
 | Crate | Rôle |
 |---|---|
-| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, cache hors ligne, arborescence, espace de travail, métriques de ce poste, client SSH, SFTP, métriques des hôtes, tunnel WireGuard |
+| `crates/core` (`rackline-core`) | Modèle, configuration, coffre, base, cache hors ligne, arborescence, espace de travail, métriques de ce poste, client SSH, SFTP, métriques des hôtes, tunnel WireGuard, lien entre sites |
 | `crates/tui` (`rackline-tui`) | Binaires `rackline` et `rl` : l'interface terminal, `rl status` |
 
 ## Installation
@@ -160,7 +161,8 @@ Arbre des hôtes à gauche, onglets et fiche de l'hôte à droite, barre d'état
 | `d` | Supprimer (avec confirmation) |
 | `o` | Oublier l'empreinte SSH de l'hôte (après une réinstallation) |
 | `v` | Coffre : identifiants et clés SSH |
-| `S` | Réglages : tunnel WireGuard, délai de verrouillage |
+| `S` | Réglages : tunnel WireGuard, délai de verrouillage, site de ce poste |
+| `N` | Sites reliés : état, essai du lien |
 | `I` | Importer des hôtes (`~/.ssh/config`, mRemoteNG) |
 | `B` | Sauvegarde chiffrée : exporter, restaurer |
 | `F5` | Recharger depuis la base |
@@ -346,7 +348,7 @@ Il est monté entièrement en espace utilisateur, **sans droits root ni interfac
 - **Sans joindre la base :** quand la base n'est joignable qu'à travers le tunnel, on le règle avant d'y accéder.
   - **Au premier lancement :** passez le tunnel à « activé ». Collez la clé privée ou générez-la ; la clé publique à déclarer chez le pair s'affiche. `F2` (tester la connexion) vérifie la poignée de main puis la base avant de créer le coffre.
   - **Sur l'écran de verrouillage :** tapez le mot de passe maître puis `F2` (réglages du tunnel). Seul le coffre local est ouvert ; `↵` enregistre, monte ensuite le tunnel et joint la base.
-- **Quand il s'applique :** au prochain déverrouillage. Le verrouillage libère le tunnel, mais les sessions SSH ouvertes à travers lui continuent.
+- **Quand il s'applique :** au prochain déverrouillage. Le verrouillage libère le tunnel, sauf si des sessions SSH ou la passerelle entre sites s'en servent encore : elles continuent, et le même tunnel est repris au déverrouillage.
 - **État :** la barre du haut affiche `● wg 10.66.0.2 · poignée il y a 12 s` quand le tunnel est actif, `◌ … sans poignée de main` si le pair ne répond pas, et `○ direct` quand il est désactivé.
 
 ![TUI : session SSH à travers le tunnel](docs/captures/tui-tunnel.png)
@@ -359,6 +361,36 @@ PublicKey = <clé publique affichée dans les réglages>
 # PresharedKey = <clé pré-partagée>   (optionnelle, la même des deux côtés)
 AllowedIPs = 10.66.0.2/32
 ```
+
+## Lien entre sites
+
+Deux maisons, un Raspberry Pi dans l'une et un PC de gestion dans l'autre : chaque Rackline ouvre les hôtes des deux réseaux, même si les réseaux ne se voient pas. Aucun port à ouvrir, aucun VPN à installer entre les deux routeurs : les instances se retrouvent grâce à la base et se parlent par le tunnel WireGuard qui y mène déjà.
+
+![TUI : sites reliés et essai du lien](docs/captures/tui-sites.png)
+
+**Mise en place**, sur un poste de chaque site :
+
+1. Installez la même version de Rackline partout et réglez la même base (et le tunnel WireGuard si elle n'est pas sur place). **Chaque poste a sa propre clé et sa propre adresse WireGuard** : le même `.conf` sur deux postes ne marche pas, et Rackline le signale.
+2. Touche `S`, champ « Site » : « Maison principale » sur l'un, « Maison secondaire » sur l'autre. La passerelle démarre tout de suite.
+3. Touche `N` : les deux instances apparaissent. `↵` essaie le lien.
+4. Dans la fiche d'un hôte, champ « Site » : là où il se trouve. On peut ajouter depuis un site un hôte de l'autre.
+
+**Comment un hôte est joint :**
+
+| Site de l'hôte | Chemin |
+|---|---|
+| celui de ce poste | en direct ; s'il ne répond pas, par le tunnel ou un autre poste du site |
+| un autre site | par une instance en ligne de ce site ; s'il n'y en a pas, par le tunnel quand l'adresse est dans `AllowedIPs` |
+| aucun (`-`) | comme avant (tunnel ou direct) ; s'il ne répond pas en direct, par les autres instances |
+
+Sessions SSH, SFTP, métriques, commandes groupées et `rl status` suivent tous ce chemin. Si les deux maisons utilisent les mêmes adresses (`192.168.1.x`), le site de l'hôte lève le doute : renseignez-le.
+
+**À savoir :**
+
+- **Rackline doit tourner sur le site à joindre**, ouvert ou verrouillé (dans `tmux` par exemple). Verrouillé, l'écran ne montre plus rien et n'ouvre plus rien, mais la passerelle continue pour les autres ; quitter l'arrête.
+- **Le serveur WireGuard doit laisser passer le trafic d'un poste à l'autre** (sous Linux : `net.ipv4.ip_forward=1` et une règle `FORWARD` de `wg0` vers `wg0` ; RouterOS : pas de règle `forward` qui le bloque). Sinon `N` puis `↵` répond « pas de réponse ».
+- **Poste sans tunnel**, sur le réseau de la base : la passerelle écoute sur son adresse locale, port TCP 8487. Les autres postes doivent pouvoir joindre cette adresse (à mettre dans leurs `AllowedIPs`), et lui doit avoir une route vers leurs adresses WireGuard. Le plus simple reste d'activer le tunnel partout.
+- **Mise à jour :** la base reçoit deux tables de plus. Une version plus ancienne refuse ensuite de s'y connecter : mettez tous les postes à jour.
 
 ## Mode hors ligne
 
@@ -399,6 +431,11 @@ preshared_key = "…:…"       # chiffrée, seulement si le pair en utilise une
 [vault]
 # Verrouillage automatique après X minutes d'inactivité (0 = jamais)
 lock_after_minutes = 15
+
+[site]
+# Lien entre sites, optionnel : sans nom, ce poste ne relaie rien.
+name = "Maison principale"
+port = 8487
 ```
 
 Le fichier est écrit avec les droits `0600`. Il ne contient aucun secret en clair. Tout se règle aussi depuis la TUI (touche `S`).
@@ -417,7 +454,9 @@ GRANT ALL PRIVILEGES ON rackline.* TO 'rackline'@'%';
 |---|---|
 | `vault_meta` | Sel Argon2, paramètres, valeur de vérification du mot de passe maître |
 | `categories` | Arborescence (id, parent, nom, ordre) |
-| `hosts` | Hôtes : adresse, port, type, identifiant, clé, profil WireGuard, notes |
+| `hosts` | Hôtes : adresse, port, type, identifiant, clé, profil WireGuard, notes, site |
+| `sites` | Noms des sites reliés |
+| `instances` | Postes qui relaient : site, machine, adresses, dernier signe de vie |
 | `credentials` | Utilisateur + mot de passe **chiffré** |
 | `ssh_keys` | Clé publique + clé privée **chiffrée** |
 | `wg_profiles` | Profils WireGuard, clé privée **chiffrée** |
@@ -455,9 +494,10 @@ La CI ne tourne que sur la PR `dev` → `main`, jamais sur un push ni sur une PR
 - Mot de passe maître demandé au lancement, clé dérivée avec Argon2id (64 Mio, 3 passes, sel aléatoire).
 - Chaque secret (mot de passe, clé privée SSH, clé privée WireGuard) est chiffré côté client avec XChaCha20-Poly1305 avant d'aller en base : MariaDB ne voit que du chiffré. Chaque chiffré est lié à sa table : on ne peut pas le recopier ailleurs.
 - Le mot de passe maître n'est jamais stocké, même haché : une valeur connue chiffrée sert à le vérifier.
-- Le coffre se verrouille après X minutes d'inactivité ou avec `L` ; la clé est alors effacée de la mémoire. Il faut le déverrouiller pour tout : liste des hôtes comme nouvelles connexions. Les sessions SSH déjà ouvertes restent actives.
+- Le coffre se verrouille après X minutes d'inactivité ou avec `L` ; la clé est alors effacée de la mémoire, sauf si ce poste sert de passerelle à un autre site (elle la garde pour authentifier les autres postes). Il faut le déverrouiller pour tout : liste des hôtes comme nouvelles connexions. Les sessions SSH déjà ouvertes restent actives.
 - Le fichier local ne garde le mot de passe MariaDB et les clés WireGuard (privée et pré-partagée) que chiffrés, avec son propre sel.
 - Empreintes SSH vérifiées à chaque connexion (premier contact enregistré, changement de clé bloqué).
+- Lien entre sites : les deux instances prouvent qu'elles ont la clé de la base avant tout échange, sans l'envoyer. La passerelle n'ouvre que des hôtes enregistrés dans la base et rattachés à son site (ou à aucun). SSH reste chiffré de bout en bout à travers elle, avec la même vérification d'empreinte.
 - Sauvegardes `.rlbak` entièrement chiffrées avec leur propre mot de passe (Argon2id + XChaCha20-Poly1305) : les secrets n'y sont jamais en clair.
 - Le cache hors ligne (`cache.rlc`) est chiffré avec la clé du coffre local, et les secrets qu'il contient restent chiffrés avec la clé de la base.
 - Aucun secret en clair dans le code, les logs ou la base.

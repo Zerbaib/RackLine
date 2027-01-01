@@ -27,6 +27,10 @@ pub enum Error {
     #[error("base hors ligne : {0}")]
     Offline(String),
 
+    /// Hôte ou instance d'un autre site injoignable.
+    #[error("lien entre sites : {0}")]
+    Lien(String),
+
     /// Élément introuvable (hôte, catégorie, identifiant...).
     #[error("introuvable : {0}")]
     NotFound(String),

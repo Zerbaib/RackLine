@@ -46,4 +46,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-
 russh-sftp = "4"
 roxmltree = "0.21.3"
 serde_json.workspace = true
+# Keepalive TCP des relais entre sites (déjà tiré par tokio).
+socket2 = "0.6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

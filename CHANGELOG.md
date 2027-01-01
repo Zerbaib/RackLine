@@ -8,6 +8,23 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.9.68 (02/01/2027)
+
+```diff
++) lien - lien entre sites : chaque instance relaie les autres vers les hôtes de son réseau, dans les deux sens, à travers le tunnel WireGuard qui mène à la base;
++) lien - les deux instances s'authentifient avec la clé de la base ; seuls les hôtes enregistrés peuvent être demandés, SSH reste chiffré de bout en bout;
++) lien - la passerelle continue quand le coffre est verrouillé;
++) base - tables sites et instances, site de chaque hôte (migration 0003) : tous les postes doivent être mis à jour;
++) tui - champ « Site » dans la fiche d'un hôte, site et port du lien dans les réglages (S);
++) tui - N : sites reliés, état de la passerelle, essai du lien ; rappel dans la barre du haut;
++) sauvegarde - le site de chaque hôte est exporté et restauré;
+~) cœur - SSH, SFTP, métriques, commandes groupées et rl status passent par l'autre site quand l'hôte s'y trouve;
+~) tunnel - repris tel quel au déverrouillage s'il sert encore : un second tunnel avec la même clé coupait les sessions ouvertes;
+~) tunnel - plusieurs connexions entrantes simultanées acceptées;
++) doc - README : lien entre sites;
+~) version - 1.9.68;
+```
+
 ## v1.9.61 (02/01/2027)
 
 ```diff

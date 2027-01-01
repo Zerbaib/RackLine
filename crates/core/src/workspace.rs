@@ -15,10 +15,13 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::cache::{CACHE_TTL, Link, LinkEvent, LinkState, Snapshot};
 use crate::config::Config;
 use crate::db::Db;
+use crate::lien::{Chemin, Passerelle, Relais};
+use crate::model::{Instance, Site};
 use crate::tree::Tree;
 use crate::tunnel::{Settings, Status, Tunnel};
 use crate::vault::{MasterKey, VaultMeta};
@@ -33,6 +36,15 @@ struct Keys {
     db: MasterKey,
 }
 
+/// Tunnel monté, avec les réglages qui ont servi à le monter. Se garde
+/// d'un déverrouillage à l'autre : remonter un second tunnel avec la même
+/// clé couperait celui des sessions et de la passerelle encore ouvertes.
+#[derive(Debug, Clone)]
+pub struct Monture {
+    reglages: crate::config::TunnelConfig,
+    tunnel: Arc<Tunnel>,
+}
+
 /// Espace de travail ouvert.
 #[derive(Debug)]
 pub struct Workspace {
@@ -41,7 +53,9 @@ pub struct Workspace {
     pub db: Db,
     keys: Keys,
     /// Tunnel WireGuard monté à l'ouverture, s'il est activé.
-    tunnel: Option<Tunnel>,
+    monture: Option<Monture>,
+    /// Connexions vers les hôtes des autres sites.
+    relais: Arc<Relais>,
     /// Copie de la base pour le mode hors ligne.
     cache: std::sync::RwLock<Snapshot>,
     cache_path: PathBuf,
@@ -51,18 +65,28 @@ pub struct Workspace {
 impl Workspace {
     /// Dérive les deux clés à partir du mot de passe maître et se connecte.
     pub async fn open(config_path: &Path, password: &str) -> Result<Self> {
+        Self::open_avec(config_path, password, None).await
+    }
+
+    /// Comme [`Self::open`], en reprenant le tunnel d'avant le
+    /// verrouillage s'il est encore monté avec les mêmes réglages.
+    pub async fn open_avec(
+        config_path: &Path,
+        password: &str,
+        monture: Option<Monture>,
+    ) -> Result<Self> {
         let mut config = Config::load(config_path)?;
         let had_local = config.vault.local.is_some();
         let local = config.unlock_local(password.as_bytes())?;
         if !had_local {
             config.save(config_path)?;
         }
-        let (db, tunnel) = connect(&config, &local).await?;
+        let (db, monture) = connect(&config, &local, monture).await?;
         let cache_path = Snapshot::path(config_path);
         let db = match db {
             Ok(db) => db,
             Err(Error::Offline(reason)) => {
-                return Self::open_offline(config, config_path, password, local, tunnel, reason)
+                return Self::open_offline(config, config_path, password, local, monture, reason)
                     .await;
             }
             Err(e) => return Err(e),
@@ -88,8 +112,9 @@ impl Workspace {
             config,
             config_path: config_path.to_owned(),
             db,
+            relais: relais(&db_key, &monture),
             keys: Keys { local, db: db_key },
-            tunnel,
+            monture,
             cache: std::sync::RwLock::new(snapshot),
             cache_path,
             link: std::sync::Mutex::new(Link::online(crate::cache::now())),
@@ -103,7 +128,7 @@ impl Workspace {
         config_path: &Path,
         password: &str,
         local: MasterKey,
-        tunnel: Option<Tunnel>,
+        monture: Option<Monture>,
         reason: String,
     ) -> Result<Self> {
         let cache_path = Snapshot::path(config_path);
@@ -124,15 +149,16 @@ impl Workspace {
         let db_key = meta.unlock(password.as_bytes())?;
         let d = &config.database;
         let db_password = config.db_password(&local)?;
-        let (host, port) = route(tunnel.as_ref(), &d.host, d.port).await?;
+        let (host, port) = route(tunnel_de(&monture), &d.host, d.port).await?;
         let db = Db::lazy(&host, port, &d.user, &db_password, &d.name);
         let link = Link::offline(now, snapshot.taken, &short_reason(&reason));
         Ok(Self {
             config,
             config_path: config_path.to_owned(),
             db,
+            relais: relais(&db_key, &monture),
             keys: Keys { local, db: db_key },
-            tunnel,
+            monture,
             cache: std::sync::RwLock::new(snapshot),
             cache_path,
             link: std::sync::Mutex::new(link),
@@ -363,7 +389,7 @@ impl Workspace {
 
     /// État du tunnel WireGuard (`None` : connexion directe).
     pub fn tunnel_status(&self) -> Option<Status> {
-        self.tunnel.as_ref().map(Tunnel::status)
+        tunnel_de(&self.monture).map(Tunnel::status)
     }
 
     /// Clé publique WireGuard de Rackline (à déclarer chez le pair), si
@@ -401,10 +427,10 @@ impl Workspace {
         .await
     }
 
-    /// Paramètres de connexion SSH d'un hôte : la clé SSH d'abord, puis le
-    /// mot de passe de l'identifiant. Sans identifiant, l'utilisateur est
-    /// `root`.
-    pub async fn ssh_target(&self, host: &crate::model::Host) -> Result<crate::ssh::Target> {
+    /// Utilisateur et moyens de connexion d'un hôte : la clé SSH d'abord,
+    /// puis le mot de passe de l'identifiant. Sans identifiant,
+    /// l'utilisateur est `root`.
+    async fn ssh_auth(&self, host: &crate::model::Host) -> Result<(String, Vec<crate::ssh::Auth>)> {
         use crate::ssh::Auth;
         let mut auth = Vec::new();
         let mut user = "root".to_owned();
@@ -424,19 +450,144 @@ impl Workspace {
                 host.name
             )));
         }
-        let (address, port) = route(self.tunnel.as_ref(), &host.address, host.port).await?;
-        Ok(crate::ssh::Target {
-            address,
-            port,
-            user,
-            auth,
+        Ok((user, auth))
+    }
+
+    /// Comme [`Self::ssh_target`], mais le chemin vers l'hôte n'est cherché
+    /// que dans la tâche rendue (il peut falloir attendre un autre site).
+    async fn ssh_target_job(
+        &self,
+        host: &crate::model::Host,
+    ) -> Result<
+        impl std::future::Future<Output = Result<crate::ssh::Target>> + Send + 'static + use<>,
+    > {
+        let (user, auth) = self.ssh_auth(host).await?;
+        let chemin = self.chemin(host).await?;
+        Ok(async move {
+            let (address, port) = chemin.ouvrir().await?;
+            Ok(crate::ssh::Target {
+                address,
+                port,
+                user,
+                auth,
+            })
         })
     }
 
+    /// Paramètres de connexion SSH d'un hôte, chemin compris.
+    pub async fn ssh_target(&self, host: &crate::model::Host) -> Result<crate::ssh::Target> {
+        self.ssh_target_job(host).await?.await
+    }
+
     /// Adresse et port où joindre le port SSH d'un hôte (à travers le
-    /// tunnel s'il passe par lui).
+    /// tunnel ou un autre site s'il passe par là).
     pub async fn reach(&self, host: &crate::model::Host) -> Result<(String, u16)> {
-        route(self.tunnel.as_ref(), &host.address, host.port).await
+        self.chemin(host).await?.ouvrir().await
+    }
+
+    // ---------- lien entre sites ----------
+
+    /// Tous les sites.
+    pub async fn sites(&self) -> Result<Vec<Site>> {
+        self.read(async |db| db.sites().await, |c| Ok(c.sites.clone()))
+            .await
+    }
+
+    /// Toutes les instances annoncées.
+    pub async fn instances(&self) -> Result<Vec<Instance>> {
+        let v = self
+            .read(async |db| db.instances().await, |c| Ok(c.instances_agees()))
+            .await?;
+        // L'affichage suit la dernière lecture, pas la copie (60 s).
+        self.cache.write().unwrap().noter_instances(&v);
+        Ok(v)
+    }
+
+    /// Sites et instances de la dernière copie de la base (sans attendre),
+    /// pour l'affichage.
+    pub fn sites_connus(&self) -> (Vec<Site>, Vec<Instance>) {
+        let c = self.cache.read().unwrap();
+        (c.sites.clone(), c.instances_agees())
+    }
+
+    /// Prépare le chemin vers un hôte (voir [`Chemin::ouvrir`]).
+    pub async fn chemin(&self, host: &crate::model::Host) -> Result<Chemin> {
+        let (sites, instances) = tokio::try_join!(self.sites(), self.instances())?;
+        let moi = &self.config.site;
+        let ici = instances
+            .iter()
+            .find(|i| !moi.name.is_empty() && i.uid == moi.uid)
+            .map(|i| i.site_id);
+        Ok(Chemin {
+            relais: self.relais.clone(),
+            ici,
+            site: host
+                .site_id
+                .and_then(|id| sites.into_iter().find(|s| s.id == id))
+                .map(|s| s.name),
+            instances: instances
+                .into_iter()
+                .filter(|i| i.uid != moi.uid)
+                .filter(|i| host.site_id.is_none_or(|s| s == i.site_id))
+                .collect(),
+            hote: host.clone(),
+        })
+    }
+
+    /// Essaie le lien vers une instance et rend le temps de réponse.
+    pub async fn essayer_instance(&self, i: &Instance) -> Result<std::time::Duration> {
+        self.relais.essayer(i).await
+    }
+
+    /// Lance la passerelle de ce poste, si un nom de site est réglé.
+    pub async fn passerelle(&mut self) -> Result<Option<Passerelle>> {
+        if self.config.site.name.is_empty() {
+            return Ok(None);
+        }
+        let machine = sysinfo::System::host_name().unwrap_or_else(|_| "inconnu".into());
+        let s = &mut self.config.site;
+        if s.uid.is_empty() || s.machine != machine {
+            s.uid = hex::encode(crate::vault::random_bytes::<16>()?);
+            s.machine = machine;
+            self.save_config()?;
+        }
+        let d = &self.config.database;
+        let hotes = self.cache.read().unwrap().hosts.clone();
+        Passerelle::lancer(crate::lien::Depart {
+            site: self.config.site.clone(),
+            cle: self.keys.db.clone(),
+            db: self.db.clone(),
+            tunnel: self.monture.as_ref().map(|m| m.tunnel.clone()),
+            base: (d.host.clone(), d.port),
+            hotes,
+        })
+        .await
+        .map(Some)
+    }
+
+    /// Règle le site de ce poste (vide : plus de passerelle, et l'annonce
+    /// est retirée de la base). À suivre d'un nouvel appel à
+    /// [`Self::passerelle`].
+    pub async fn regler_site(&mut self, nom: &str, port: u16) -> Result<()> {
+        let nom = nom.trim();
+        if nom.chars().count() > 100 {
+            return Err(Error::Invalid("nom de site trop long (100 au plus)".into()));
+        }
+        if port == 0 {
+            return Err(Error::Invalid("port de la passerelle invalide".into()));
+        }
+        if nom.is_empty() && !self.config.site.name.is_empty() {
+            self.writable()?;
+            self.db.delete_instance(&self.config.site.uid).await?;
+        }
+        self.config.site.name = nom.to_owned();
+        self.config.site.port = port;
+        self.save_config()
+    }
+
+    /// Tunnel monté, à garder pour [`Self::open_avec`].
+    pub fn monture(&self) -> Option<Monture> {
+        self.monture.clone()
     }
 
     /// Ouvre un shell SSH sur l'hôte. Au premier contact, l'empreinte est
@@ -485,10 +636,11 @@ impl Workspace {
         + 'static
         + use<>,
     > {
-        let target = self.ssh_target(host).await?;
+        let target = self.ssh_target_job(host).await?;
         let known = self.known_keys(host.id).await?;
         let (db, id, kind) = (self.db.clone(), host.id, host.kind);
         Ok(async move {
+            let target = target.await?;
             let (m, key) = crate::metrics::collect(&target, &known, kind).await?;
             if known.is_empty() {
                 // Hors ligne, l'empreinte sera retenue à la prochaine
@@ -526,7 +678,7 @@ impl Workspace {
                 clean: Default::default(),
                 duration: None,
             });
-            let prepared = match self.ssh_target(h).await {
+            let prepared = match self.ssh_target_job(h).await {
                 Ok(t) => self.known_keys(h.id).await.map(|k| (t, k)),
                 Err(e) => Err(e),
             };
@@ -554,10 +706,15 @@ impl Workspace {
                     let _permit = permit;
                     let _ = tx.send(Event::Started(id, std::time::Instant::now()));
                     let out = tx.clone();
-                    let res = crate::ssh::run(&target, &known, &cmd, timeout, move |s| {
-                        let _ = out.send(Event::Output(id, s));
-                    })
-                    .await;
+                    let res = match target.await {
+                        Ok(target) => {
+                            crate::ssh::run(&target, &known, &cmd, timeout, move |s| {
+                                let _ = out.send(Event::Output(id, s));
+                            })
+                            .await
+                        }
+                        Err(e) => Err(e),
+                    };
                     let res = match res {
                         Ok((code, key)) => {
                             if known.is_empty() {
@@ -616,34 +773,61 @@ impl Workspace {
 
 /// Monte le tunnel s'il est activé, puis se connecte à MariaDB (à travers
 /// le tunnel si son adresse est dans AllowedIPs).
-async fn connect(config: &Config, local: &MasterKey) -> Result<(Result<Db>, Option<Tunnel>)> {
-    let tunnel = if config.tunnel.enabled {
-        let key = config.wg_private_key(local)?;
-        let psk = config.wg_preshared_key(local)?;
-        let settings =
-            Settings::from_config(&config.tunnel, &key, psk.as_deref().map(String::as_str)).await?;
-        Some(Tunnel::start(settings).await?)
+async fn connect(
+    config: &Config,
+    local: &MasterKey,
+    monture: Option<Monture>,
+) -> Result<(Result<Db>, Option<Monture>)> {
+    let monture = if config.tunnel.enabled {
+        match monture.filter(|m| m.reglages == config.tunnel) {
+            Some(m) => Some(m),
+            None => Some(Monture {
+                reglages: config.tunnel.clone(),
+                tunnel: Arc::new(mount_tunnel(config, local).await?),
+            }),
+        }
     } else {
         None
     };
     let d = &config.database;
     let password = config.db_password(local)?;
-    let (host, port) = route(tunnel.as_ref(), &d.host, d.port).await?;
+    let (host, port) = route(tunnel_de(&monture), &d.host, d.port).await?;
     let db = Db::connect(&host, port, &d.user, &password, &d.name).await;
-    Ok((db, tunnel))
+    Ok((db, monture))
+}
+
+/// Monte le tunnel WireGuard de la configuration.
+async fn mount_tunnel(config: &Config, local: &MasterKey) -> Result<Tunnel> {
+    let key = config.wg_private_key(local)?;
+    let psk = config.wg_preshared_key(local)?;
+    let settings =
+        Settings::from_config(&config.tunnel, &key, psk.as_deref().map(String::as_str)).await?;
+    Tunnel::start(settings).await
+}
+
+fn tunnel_de(m: &Option<Monture>) -> Option<&Tunnel> {
+    m.as_ref().map(|m| &*m.tunnel)
+}
+
+fn relais(cle: &MasterKey, m: &Option<Monture>) -> Arc<Relais> {
+    Arc::new(Relais::new(
+        cle.clone(),
+        m.as_ref().map(|m| m.tunnel.clone()),
+    ))
 }
 
 /// Essaie une configuration sans l'ouvrir : tunnel (s'il est activé),
 /// puis base. Rend un résumé à afficher.
 pub async fn test_connection(config: &Config, local: &MasterKey) -> Result<String> {
-    let (db, tunnel) = connect(config, local).await?;
+    let (db, monture) = connect(config, local, None).await?;
+    let tunnel = tunnel_de(&monture);
     // La poignée de main part dès le montage : on lui laisse quelques
     // secondes si l'essai de la base a été plus rapide.
-    let wg = match &tunnel {
+    let wg = match tunnel {
         Some(t) => Some(t.wait_handshake(HANDSHAKE_WAIT).await),
         None => None,
     };
-    let routed = match &tunnel {
+    let routed = match tunnel {
         Some(t) => db_routed(t, &config.database.host).await,
         None => false,
     };
@@ -737,7 +921,11 @@ fn short_reason(raw: &str) -> String {
 /// Adresse à utiliser pour joindre `address:port` : un port local relayé
 /// par le tunnel si l'adresse est dans AllowedIPs, sinon l'adresse telle
 /// quelle (connexion directe).
-async fn route(tunnel: Option<&Tunnel>, address: &str, port: u16) -> Result<(String, u16)> {
+pub(crate) async fn route(
+    tunnel: Option<&Tunnel>,
+    address: &str,
+    port: u16,
+) -> Result<(String, u16)> {
     let Some(t) = tunnel else {
         return Ok((address.to_owned(), port));
     };

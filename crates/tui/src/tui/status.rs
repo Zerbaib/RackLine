@@ -698,7 +698,7 @@ pub async fn status_loop<B: Backend>(
     events: &mut impl Events,
 ) -> Result<Option<(Workspace, Id)>> {
     let ws = if path.exists() {
-        super::unlock_screen(terminal, path, events).await?
+        super::unlock_screen(terminal, path, events, None).await?
     } else {
         super::setup_screen(terminal, path, events).await?
     };

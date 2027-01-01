@@ -153,6 +153,9 @@ struct BHost {
     notes: String,
     /// Empreintes connues : (type, empreinte).
     known: Vec<(String, String)>,
+    /// Nom du site (absent des anciennes sauvegardes).
+    #[serde(default)]
+    site: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -511,6 +514,13 @@ impl Workspace {
                     position: c.position,
                 })
                 .collect();
+            let site_names: Vec<(Id, String)> = self
+                .db
+                .sites()
+                .await?
+                .into_iter()
+                .map(|s| (s.id, s.name))
+                .collect();
             for h in self.db.hosts().await? {
                 let known = if b.contents.known_hosts {
                     self.db
@@ -523,6 +533,7 @@ impl Workspace {
                     Vec::new()
                 };
                 b.hosts.push(BHost {
+                    site: name_of(&site_names, h.site_id),
                     category_id: h.category_id,
                     credential: name_of(&cred_names, h.credential_id),
                     ssh_key: name_of(&key_names, h.ssh_key_id),
@@ -756,6 +767,10 @@ impl Workspace {
             n.as_deref().and_then(|n| m.get(&lower(n)).copied())
         };
         for h in &p.new_hosts {
+            let site_id = match &h.site {
+                Some(s) => Some(db.ensure_site(s).await?.id),
+                None => None,
+            };
             let host: Host = db
                 .create_host(&NewHost {
                     category_id: h
@@ -770,6 +785,7 @@ impl Workspace {
                     ssh_key_id: find(&keys, &h.ssh_key),
                     wg_profile_id: find(&wgs, &h.wg_profile),
                     notes: h.notes.clone(),
+                    site_id,
                 })
                 .await?;
             for (t, fp) in &h.known {
