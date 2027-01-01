@@ -56,7 +56,7 @@ impl RemoteMetrics {
 }
 
 fn pct(used: u64, total: u64) -> Option<f64> {
-    (total > 0).then(|| used as f64 * 100.0 / total as f64)
+    (total > 0).then_some(used as f64 * 100.0 / total as f64)
 }
 
 /// Script Linux : sections `#nom` lues par [`parse_linux`]. Deux relevés

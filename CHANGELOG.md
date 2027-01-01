@@ -8,14 +8,15 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
-## v1.9.58 (02/01/2027)
+## v1.9.59 (02/01/2027)
 
 ```diff
 -) serveur - serveur avec comptes (rl serveur), son API, son relais SSH et son annuaire, jamais publiés sur main;
 -) cœur - mode serveur du poste (section [serveur] du fichier local) : Rackline se connecte directement à MariaDB, par le tunnel WireGuard s'il est activé;
 ~) cœur - dépendances HTTP et WebSocket retirées;
 -) doc - README : section du serveur RackLine;
-~) version - 1.9.58;
+~) cœur - calcul de pourcentage simplifié (clippy 1.101);
+~) version - 1.9.59;
 ```
 
 ## v1.9.56 (02/01/2027)
