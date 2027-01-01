@@ -8,6 +8,16 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.9.50 (02/01/2027)
+
+```diff
+~) ci - CI lancée uniquement sur la PR dev → main : plus rien sur les push ni sur les PR vers dev;
+~) ci - une PR vers main qui ne vient pas de dev est refusée en quelques secondes, sans compiler;
+~) ci - Release : essai à blanc seulement sur la PR dev → main ou à la main ; la publication sur tag ne change pas;
+~) doc - README : quand la CI tourne;
+~) version - 1.9.50;
+```
+
 ## v1.9.49 (20/12/2026)
 
 ```diff

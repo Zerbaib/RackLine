@@ -87,7 +87,7 @@ Pour publier une version (sur `main`, après fusion de `dev`) :
 git tag v1.2.0 && git push origin v1.2.0
 ```
 
-Le workflow `Release` vérifie que le tag correspond aux numéros de version, compile sous Linux et Windows, puis crée la release avec tous les fichiers. Il tourne aussi à la main (onglet Actions) ou sur une PR qui le modifie : il produit alors les fichiers en artefacts sans rien publier.
+Le workflow `Release` vérifie que le tag correspond aux numéros de version, compile sous Linux et Windows, puis crée la release avec tous les fichiers. Il tourne aussi à la main (onglet Actions) ou sur une PR `dev` → `main` qui le modifie : il produit alors les fichiers en artefacts sans rien publier.
 
 ### Dépôt APT (Debian, Ubuntu)
 
@@ -741,6 +741,8 @@ cargo llvm-cov --workspace --summary-only --ignore-filename-regex '(main\.rs|tes
 ```
 
 La TUI est testée sur un terminal virtuel (`ratatui::backend::TestBackend`) avec des scénarios clavier complets. La logique de la GUI est dans `crates/gui/src/api.rs`, testée sans fenêtre ; `main.rs` ne fait que relier les commandes Tauri. La CI (job **Build et tests**) compile tout le workspace, vérifie le formatage et clippy, lance les tests avec une MariaDB de test et échoue sous 95 % de couverture. Une PR vers `main` ne peut être mergée que si ce job est vert. Un second job compile tout sous Windows et y lance les tests du core et de la TUI.
+
+La CI ne tourne que sur la PR `dev` → `main`, jamais sur un push ni sur une PR vers `dev` : lancer les tests en local avant de merger dans `dev`.
 
 ## Sécurité
 
