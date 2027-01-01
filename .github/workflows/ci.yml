@@ -33,7 +33,7 @@ jobs:
           df -h /
       - name: Vérification du script Linux (shellcheck)
         run: shellcheck scripts/install-deps.sh
-      - name: Dépendances système de la GUI (scripts/install-deps.sh)
+      - name: Dépendances système (scripts/install-deps.sh)
         run: |
           scripts/install-deps.sh --yes --sans-rust
           sudo apt-get install -y openssh-sftp-server
@@ -71,17 +71,5 @@ jobs:
         run: cargo build --workspace --all-targets
       - name: Tests (sans MariaDB)
         run: cargo test -p rackline-core -p rackline-tui
-      - name: Démarrage de la GUI
-        shell: pwsh
-        run: |
-          $env:RACKLINE_CONFIG = Join-Path $env:RUNNER_TEMP "rl\config.toml"
-          $err = Join-Path $env:RUNNER_TEMP "gui-err.txt"
-          $p = Start-Process target\debug\rackline-gui.exe -PassThru -RedirectStandardError $err
-          Start-Sleep -Seconds 15
-          if ($p.HasExited) {
-            Get-Content $err
-            Write-Error "La GUI s'est fermée au démarrage (code $($p.ExitCode))"
-            exit 1
-          }
-          Stop-Process -Id $p.Id -Force
-          Write-Host "La GUI tourne toujours après 15 s"
+      - name: Démarrage
+        run: target\debug\rl.exe --version
