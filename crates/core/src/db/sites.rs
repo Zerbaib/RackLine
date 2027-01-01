@@ -125,6 +125,19 @@ impl Db {
         Ok(site)
     }
 
+    /// Recule le dernier signe de vie d'une instance (tests).
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn vieillir_instance(&self, uid: &str, secondes: i64) -> Result<()> {
+        sqlx::query(
+            "UPDATE instances SET seen_at = UTC_TIMESTAMP() - INTERVAL ? SECOND WHERE uid = ?",
+        )
+        .bind(secondes)
+        .bind(uid)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
     /// Retire une instance, et son site s'il ne sert plus à rien (ni
     /// instance, ni hôte).
     pub async fn delete_instance(&self, uid: &str) -> Result<()> {

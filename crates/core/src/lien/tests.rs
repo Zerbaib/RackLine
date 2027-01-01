@@ -169,11 +169,7 @@ async fn erreurs_expliquees() {
     assert!(d.a.essayer_instance(&ib).await.unwrap() < DELAI_LIEN);
 
     // Plus de signe de vie.
-    sqlx::query("UPDATE instances SET seen_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR WHERE uid = ?")
-        .bind(&ib.uid)
-        .execute(d.a.db.pool())
-        .await
-        .unwrap();
+    d.a.db.vieillir_instance(&ib.uid, 3600).await.unwrap();
     let h = hote(&d.a, "h3", ferme, Some(sb)).await;
     let e = d.a.reach(&h).await.unwrap_err().to_string();
     assert!(
