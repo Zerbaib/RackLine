@@ -584,7 +584,8 @@ mod tests {
 
     #[tokio::test]
     async fn erreurs_du_serveur() {
-        let cas: [(u16, &'static str, fn(&Error) -> bool); 7] = [
+        type Attendu = fn(&Error) -> bool;
+        let cas: [(u16, &'static str, Attendu); 7] = [
             (502, "", |e| matches!(e, Error::Offline(_))),
             (503, "", |e| matches!(e, Error::Offline(_))),
             (500, r#"{"erreur":"erreur interne du serveur"}"#, |e| {

@@ -1,6 +1,6 @@
 //! Espace de travail : configuration + coffre + base, prêts à l'emploi.
 //!
-//! C'est le point d'entrée commun de la CLI, de la TUI et de la GUI :
+//! C'est le point d'entrée de la TUI :
 //!
 //! 1. le mot de passe maître ouvre le coffre local (mot de passe MariaDB,
 //!    clé WireGuard) ;

@@ -39,7 +39,7 @@ pub const CREDENTIAL: &str = "rackline-maitre";
 
 const PAGE: &str = include_str!("serve/page.html");
 const SCRIPT: &str = include_str!("serve/statut.js");
-const LOGO: &str = include_str!("../../gui/ui/logo.svg");
+const LOGO: &str = include_str!("../../../docs/logo/rackline.svg");
 
 /// Dernier rapport publié (vide avant le premier tour).
 pub type Shared = Arc<RwLock<Option<Report>>>;

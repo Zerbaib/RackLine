@@ -83,14 +83,8 @@ async fn parcourir_envoyer_recuperer() {
     );
     assert!(std::fs::read(local.join("retour.bin")).unwrap() == data);
 
-    // Écriture directe, dossier, renommage, suppression.
-    sftp.write(&join(&home, "w.txt"), b"depuis la gui")
-        .await
-        .unwrap();
-    assert_eq!(
-        std::fs::read_to_string(srv.sftp_root.join("w.txt")).unwrap(),
-        "depuis la gui"
-    );
+    // Dossier, renommage, suppression.
+    std::fs::write(srv.sftp_root.join("w.txt"), "texte").unwrap();
     sftp.mkdir(&join(&home, "neuf")).await.unwrap();
     sftp.rename(&join(&home, "w.txt"), &join(&home, "neuf/w.txt"))
         .await

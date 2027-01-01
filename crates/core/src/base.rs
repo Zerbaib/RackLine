@@ -1,7 +1,7 @@
 //! Base de l'espace de travail : MariaDB en direct, ou le compte d'un
 //! serveur RackLine.
 //!
-//! [`Base`] offre les mêmes méthodes que [`Db`] : la TUI, la GUI, l'import
+//! [`Base`] offre les mêmes méthodes que [`Db`] : la TUI, l'import
 //! et la sauvegarde écrivent `ws.db.create_host(…)` sans savoir où vont les
 //! données. En mode serveur, les lectures viennent de la base du compte
 //! (relue au plus toutes les deux secondes) et chaque écriture est une

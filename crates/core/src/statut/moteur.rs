@@ -1,7 +1,7 @@
 //! Boucle de relevés de la page de statut.
 //!
 //! À chaque tour, le moteur relit la configuration dans la base (hôtes
-//! publics, sondes, réglages : modifiables depuis la TUI ou la GUI sans
+//! publics, sondes, réglages : modifiables depuis la TUI sans
 //! redémarrer le service), lance toutes les vérifications en parallèle,
 //! compte chaque résultat dans le bilan du jour et ouvre ou referme les
 //! incidents.
