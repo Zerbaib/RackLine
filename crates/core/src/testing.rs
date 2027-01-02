@@ -642,6 +642,15 @@ pub fn autre_poste(path: &Path, tag: &str) -> PathBuf {
     autre
 }
 
+/// Service relais de test ; rend son adresse et sa tâche.
+pub async fn relayeur(port: u16) -> (String, tokio::task::JoinHandle<()>) {
+    let l = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .expect("port du relais");
+    let adresse = l.local_addr().expect("adresse").to_string();
+    (adresse, tokio::spawn(crate::lien::relayeur::servir(l)))
+}
+
 /// Règle le site (port libre) et, s'il y en a un, le tunnel d'un poste.
 pub fn regler_poste(
     path: &Path,

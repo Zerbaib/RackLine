@@ -17,6 +17,12 @@ name = "rl"
 path = "src/main.rs"
 test = false
 
+# Service à installer sur le serveur de la base.
+[[bin]]
+name = "rackline-relais"
+path = "src/relais.rs"
+test = false
+
 [dependencies]
 dirs.workspace = true
 rackline-core.workspace = true
@@ -46,8 +52,12 @@ base MariaDB partagée, métriques sans agent, SFTP et tunnel WireGuard."""
 assets = [
     ["target/release/rackline", "usr/bin/", "755"],
     ["target/release/rl", "usr/bin/", "755"],
+    ["target/release/rackline-relais", "usr/bin/", "755"],
     ["../../README.md", "usr/share/doc/rackline/", "644"],
 ]
+# Livré arrêté : seul le serveur de la base en a besoin.
+maintainer-scripts = "systemd/"
+systemd-units = { unit-name = "rackline-relais", unit-scripts = "systemd/", enable = false, start = false, restart-after-upgrade = true }
 
 [package.metadata.generate-rpm]
 name = "rackline"
@@ -55,5 +65,7 @@ summary = "Gestionnaire de connexions SSH en terminal"
 assets = [
     { source = "target/release/rackline", dest = "/usr/bin/rackline", mode = "755" },
     { source = "target/release/rl", dest = "/usr/bin/rl", mode = "755" },
+    { source = "target/release/rackline-relais", dest = "/usr/bin/rackline-relais", mode = "755" },
+    { source = "crates/tui/systemd/rackline-relais.service", dest = "/usr/lib/systemd/system/rackline-relais.service", mode = "644" },
     { source = "README.md", dest = "/usr/share/doc/rackline/README.md", mode = "644", doc = true },
 ]

@@ -8,6 +8,18 @@ Chaque ligne suit le format `X) partie - description;` :
 - `~)` modification ou correction
 - `-)` suppression
 
+## v1.9.71 (02/01/2027)
+
+```diff
++) relais - service rackline-relais, à installer sur le serveur de la base : il achemine les connexions entre les sites quand les postes WireGuard ne peuvent parler qu'à ce serveur;
++) relais - aucun mot de passe ni accès à la base ; seules les instances d'une même base s'y retrouvent, SSH reste chiffré de bout en bout;
++) paquets - rackline-relais et son service systemd dans le .deb, le .rpm et l'archive (livré arrêté);
+~) lien - chaque instance se connecte en sortie au relais et s'y reconnecte seule ; liaison directe gardée en secours;
++) tui - N : état du service relais, et quoi installer s'il manque;
++) doc - README : installation du service relais;
+~) version - 1.9.71;
+```
+
 ## v1.9.68 (02/01/2027)
 
 ```diff

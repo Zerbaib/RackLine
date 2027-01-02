@@ -156,15 +156,10 @@ async fn erreurs_expliquees() {
     // La passerelle refuse un hôte rattaché à un autre site que le sien.
     let h = hote(&d.a, "chez-a", ferme, Some(sa)).await;
     let ib = instance(&d.a, "Secondaire").await;
-    let e = joindre(
-        d.a.key(),
-        d.a.chemin(&h).await.unwrap().relais.tunnel.as_ref(),
-        &ib,
-        h.id,
-    )
-    .await
-    .unwrap_err()
-    .to_string();
+    let e = joindre(&d.a.chemin(&h).await.unwrap().relais.acces, &ib, h.id)
+        .await
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("autre site"), "{e}");
     assert!(d.a.essayer_instance(&ib).await.unwrap() < DELAI_LIEN);
 
@@ -366,12 +361,15 @@ async fn en_direct_d_abord_et_base_en_panne() {
             ..Default::default()
         })),
         hotes: RwLock::new(hotes.clone()),
+        annoncer: Notify::new(),
+        places: Arc::new(Semaphore::new(1)),
         d: Depart {
             site: d.b.config.site.clone(),
             cle: d.b.key().clone(),
             db,
             tunnel: None,
             base: ("127.0.0.1".into(), 1),
+            relais: ("127.0.0.1".into(), 1),
             hotes,
         },
     };
@@ -380,4 +378,143 @@ async fn en_direct_d_abord_et_base_en_panne() {
     assert!(s.ouvrir(h.id).await.is_ok());
     assert!(s.ouvrir(9999).await.is_err());
     assert!(s.annoncer(1).await.is_err());
+}
+
+/// Postes qui ne peuvent parler qu'au serveur de la base : tout passe par
+/// le service relais installé dessus.
+#[tokio::test]
+async fn par_le_service_relais() {
+    let Some(pa) = testing::test_config(&testing::temp_dir("relais-a"), MDP).await else {
+        return;
+    };
+    let pb = testing::autre_poste(&pa, "relais-b");
+    let (adresse, tache) = testing::relayeur(0).await;
+    // Deux serveurs WireGuard : aucun paquet ne passe d'un poste à l'autre.
+    let (h1, h2) = (testing::wg_hub(1).await, testing::wg_hub(2).await);
+    for (p, site, client) in [(&pa, "Un", &h1.clients[0]), (&pb, "Deux", &h2.clients[1])] {
+        testing::regler_poste(p, MDP, site, Some(client));
+        let mut c = crate::config::Config::load(p).unwrap();
+        c.site.relais = adresse.clone();
+        c.save(p).unwrap();
+    }
+    let mut a = Workspace::open(&pa, MDP).await.unwrap();
+    let mut b = Workspace::open(&pb, MDP).await.unwrap();
+    let ga = a.passerelle().await.unwrap().unwrap();
+    let gb = b.passerelle().await.unwrap().unwrap();
+    annoncee(&ga).await;
+    annoncee(&gb).await;
+    let par_relais = async |ws: &Workspace, site: &str| {
+        for _ in 0..300 {
+            let i = instance(ws, site).await;
+            if i.addresses[0] == PAR_RELAIS {
+                return i;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("relais pas annoncé")
+    };
+    let deux = par_relais(&a, "Deux").await;
+    let un = par_relais(&b, "Un").await;
+    assert!(ga.etat().par_relais && gb.etat().par_relais);
+
+    let srv = testing::ssh_server().await;
+    let chez_b = hote(&a, "pve2", srv.port, Some(deux.site_id)).await;
+    let chez_a = hote(&a, "rb5009", srv.port, Some(un.site_id)).await;
+    let (_sa, cle) = a.open_shell(&chez_b, 80, 24).await.unwrap();
+    assert_eq!(cle.unwrap(), srv.host_key);
+    let (_sb, _) = b.open_shell(&chez_a, 80, 24).await.unwrap();
+    assert_eq!((ga.etat().relais, gb.etat().relais), (1, 1));
+    // Plusieurs appels en même temps.
+    let essais = (0..8).map(|_| a.essayer_instance(&deux));
+    for r in futures_ensemble(essais).await {
+        r.unwrap();
+    }
+
+    // Instance inconnue du relais, puis relais arrêté.
+    let mut absente = deux.clone();
+    absente.uid = "0".repeat(32);
+    absente.addresses.truncate(1);
+    let e = a.essayer_instance(&absente).await.unwrap_err().to_string();
+    assert!(e.contains("pas connectée au relais"), "{e}");
+    absente.uid = "court".into();
+    assert!(a.essayer_instance(&absente).await.is_err());
+    tache.abort();
+    let _ = tache.await;
+    let mut i = deux.clone();
+    i.addresses.truncate(1);
+    let e = a.essayer_instance(&i).await.unwrap_err().to_string();
+    assert!(e.contains("relais"), "{e}");
+}
+
+async fn futures_ensemble<T>(f: impl Iterator<Item = impl Future<Output = T>>) -> Vec<T> {
+    let mut v: Vec<_> = f.map(Box::pin).collect();
+    let mut r: Vec<Option<T>> = v.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut fini = true;
+        for (f, r) in v.iter_mut().zip(&mut r) {
+            if r.is_none() {
+                match f.as_mut().poll(cx) {
+                    std::task::Poll::Ready(x) => *r = Some(x),
+                    std::task::Poll::Pending => fini = false,
+                }
+            }
+        }
+        if fini {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+    r.into_iter().flatten().collect()
+}
+
+#[tokio::test]
+async fn relais_sans_confiance() {
+    let (adresse, _t) = testing::relayeur(0).await;
+    let ouvrir = || async { TcpStream::connect(&adresse).await.unwrap() };
+    let uid = relayeur::numero(&"a".repeat(32)).unwrap();
+    let (s1, s2): (Salon, Salon) = ([1; 32], [2; 32]);
+    let mut e = ouvrir().await;
+    relayeur::se_presenter(&mut e, Role::Ecoute, &s1, &uid)
+        .await
+        .unwrap();
+    // Battement rendu.
+    e.write_u8(relayeur::BAT).await.unwrap();
+    assert_eq!(e.read_u8().await.unwrap(), relayeur::BAT);
+    // Un autre salon (autre base) ne voit pas cette instance.
+    let mut s = ouvrir().await;
+    assert!(
+        relayeur::se_presenter(&mut s, Role::Appel, &s2, &uid)
+            .await
+            .is_err()
+    );
+    // Réponse à un appel qui n'existe pas.
+    let mut s = ouvrir().await;
+    assert!(
+        relayeur::se_presenter(&mut s, Role::Reponse, &s1, &uid)
+            .await
+            .is_err()
+    );
+    // Protocole inconnu : fermé.
+    for debut in *b"XR" {
+        let mut s = ouvrir().await;
+        let mut p = [b'?'; 69];
+        p[..4].copy_from_slice(&[debut, b'L', b'R', b'1']);
+        s.write_all(&p).await.unwrap();
+        assert!(s.read_u8().await.is_err());
+    }
+    // La même instance se reconnecte : l'ancienne écoute est fermée.
+    let mut e2 = ouvrir().await;
+    relayeur::se_presenter(&mut e2, Role::Ecoute, &s1, &uid)
+        .await
+        .unwrap();
+    assert!(e.read_u8().await.is_err());
+    // Passerelle qui ne répond pas à l'appel.
+    let mut s = ouvrir().await;
+    let err = relayeur::se_presenter(&mut s, Role::Appel, &s1, &uid)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("ne répond pas au relais"), "{err}");
 }

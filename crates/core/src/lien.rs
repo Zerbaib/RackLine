@@ -8,6 +8,10 @@
 //! la passerelle et lui demande un hôte ; la passerelle ouvre la connexion
 //! depuis son réseau et relaie les octets dans les deux sens.
 //!
+//! Quand les postes ne peuvent parler qu'au serveur de la base, le service
+//! [`relayeur`] installé dessus les relie : les deux côtés s'y connectent en
+//! sortie, et l'échange décrit plus haut passe à travers lui.
+//!
 //! Sécurité :
 //!
 //! - les deux côtés prouvent qu'ils ont la clé du coffre de la base
@@ -24,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinHandle;
 
 use crate::config::SiteConfig;
@@ -34,6 +38,10 @@ use crate::tunnel::Tunnel;
 use crate::vault::{MasterKey, Sealed, random_bytes};
 use crate::{Error, Result};
 
+pub mod relayeur;
+
+use relayeur::{Numero, Role, Salon};
+
 /// Port TCP de la passerelle par défaut.
 pub const PORT: u16 = 8487;
 /// Intervalle entre deux annonces.
@@ -42,6 +50,8 @@ const ANNONCE: Duration = Duration::from_secs(30);
 /// cache des instances peut lui-même avoir 60 s.
 pub const EXPIRATION: i64 = 100;
 
+/// Adresse annoncée par une instance connectée au service relais.
+const PAR_RELAIS: &str = "relais";
 /// Préfixe des adresses à l'intérieur du tunnel WireGuard.
 const WG: &str = "wg:";
 const MAGIE: &[u8; 4] = b"RLL1";
@@ -62,6 +72,8 @@ const DELAI_DIRECT: Duration = Duration::from_millis(2500);
 const DIRECT_VALABLE: Duration = Duration::from_secs(300);
 /// Une connexion préparée mais pas utilisée est rouverte après ce délai.
 const PRETE_VALABLE: Duration = Duration::from_secs(15);
+/// Attente avant de rappeler le service relais.
+const REPRISE_RELAIS: Duration = Duration::from_secs(10);
 /// Connexions en cours d'authentification, au plus.
 const MAX_ACCUEIL: usize = 32;
 
@@ -185,10 +197,37 @@ struct Port {
     via: Arc<Mutex<Instance>>,
 }
 
-/// Connexions de ce poste vers les hôtes des autres sites.
-pub struct Relais {
+/// De quoi ouvrir une connexion vers une autre instance.
+#[derive(Clone)]
+struct Acces {
     cle: MasterKey,
     tunnel: Option<Arc<Tunnel>>,
+    /// Adresse du service relais.
+    relais: (String, u16),
+}
+
+impl Acces {
+    fn salon(&self) -> Salon {
+        self.cle.deriver(b"rackline-lien-v1:salon")
+    }
+
+    /// Ouvre une connexion au service relais.
+    async fn relais(&self, role: Role, numero: &Numero) -> Result<TcpStream> {
+        let (h, p) = &self.relais;
+        let (h, p) = crate::workspace::route(self.tunnel.as_deref(), h, *p).await?;
+        let mut s = tokio::time::timeout(DELAI_LIEN, TcpStream::connect((h.as_str(), p)))
+            .await
+            .map_err(|_| Error::Lien("le serveur du relais ne répond pas".into()))?
+            .map_err(|_| Error::Lien("pas de service relais sur ce serveur".into()))?;
+        regler(&s);
+        relayeur::se_presenter(&mut s, role, &self.salon(), numero).await?;
+        Ok(s)
+    }
+}
+
+/// Connexions de ce poste vers les hôtes des autres sites.
+pub struct Relais {
+    acces: Acces,
     ports: tokio::sync::Mutex<HashMap<Id, Port>>,
     directs: Mutex<HashMap<(String, u16), Instant>>,
     arret: watch::Sender<()>,
@@ -201,14 +240,24 @@ impl std::fmt::Debug for Relais {
 }
 
 /// Ouvre une connexion vers `hote` à travers l'instance.
-async fn joindre(
-    cle: &MasterKey,
-    tunnel: Option<&Arc<Tunnel>>,
-    via: &Instance,
-    hote: Id,
-) -> Result<TcpStream> {
+async fn joindre(acces: &Acces, via: &Instance, hote: Id) -> Result<TcpStream> {
+    let (cle, tunnel) = (&acces.cle, acces.tunnel.as_ref());
     let mut derniere = Error::Lien("aucune adresse annoncée".into());
     for adresse in &via.addresses {
+        if adresse == PAR_RELAIS {
+            let essai = async {
+                let n = relayeur::numero(&via.uid)?;
+                let mut s = acces.relais(Role::Appel, &n).await?;
+                demander(&mut s, cle, hote).await?;
+                Ok(s)
+            };
+            match essai.await {
+                Ok(s) => return Ok(s),
+                Err(e @ Error::Invalid(_)) => return Err(e),
+                Err(e) => derniere = e,
+            }
+            continue;
+        }
         let (wg, a) = match adresse.strip_prefix(WG) {
             Some(a) => (true, a),
             None => (false, adresse.as_str()),
@@ -243,11 +292,14 @@ async fn joindre(
             Err(e @ Error::Invalid(_)) => return Err(e),
             Err(e) => {
                 let aide = if wg {
-                    ". Le serveur WireGuard doit laisser passer le trafic d'un poste à l'autre"
+                    ". Installez le service rackline-relais sur le serveur de la base"
                 } else {
                     ""
                 };
-                derniere = Error::Lien(format!("{a} : {}{aide}", court(&e)));
+                // L'échec du relais, essayé d'abord, explique mieux.
+                if !via.addresses.iter().any(|a| a == PAR_RELAIS) {
+                    derniere = Error::Lien(format!("{a} : {}{aide}", court(&e)));
+                }
             }
         }
     }
@@ -267,10 +319,13 @@ fn court(e: &Error) -> String {
 }
 
 impl Relais {
-    pub(crate) fn new(cle: MasterKey, tunnel: Option<Arc<Tunnel>>) -> Self {
+    pub(crate) fn new(cle: MasterKey, tunnel: Option<Arc<Tunnel>>, relais: (String, u16)) -> Self {
         Self {
-            cle,
-            tunnel,
+            acces: Acces {
+                cle,
+                tunnel,
+                relais,
+            },
             ports: Default::default(),
             directs: Default::default(),
             arret: watch::channel(()).0,
@@ -280,7 +335,7 @@ impl Relais {
     /// Essaie le lien vers une instance et rend le temps de réponse.
     pub async fn essayer(&self, via: &Instance) -> Result<Duration> {
         let debut = Instant::now();
-        joindre(&self.cle, self.tunnel.as_ref(), via, ESSAI).await?;
+        joindre(&self.acces, via, ESSAI).await?;
         Ok(debut.elapsed())
     }
 
@@ -308,7 +363,7 @@ impl Relais {
     async fn port(&self, hote: &Host, passerelles: &[Instance]) -> Result<u16> {
         let mut echecs = Vec::new();
         for via in passerelles {
-            match joindre(&self.cle, self.tunnel.as_ref(), via, hote.id).await {
+            match joindre(&self.acces, via, hote.id).await {
                 Ok(s) => return self.exposer(hote.id, via, s).await,
                 Err(e) => echecs.push(format!("{} : {}", via.name, court(&e))),
             }
@@ -331,7 +386,7 @@ impl Relais {
         };
         let local = port.local;
         let (prete, via) = (port.prete.clone(), port.via.clone());
-        let (cle, tunnel) = (self.cle.clone(), self.tunnel.clone());
+        let acces = self.acces.clone();
         let mut arret = self.arret.subscribe();
         tokio::spawn(async move {
             loop {
@@ -347,14 +402,14 @@ impl Relais {
                     .unwrap()
                     .take()
                     .filter(|(_, t)| t.elapsed() < PRETE_VALABLE);
-                let (cle, tunnel, via) = (cle.clone(), tunnel.clone(), via.clone());
+                let (acces, via) = (acces.clone(), via.clone());
                 // Tâche à part : une session ouverte survit au verrouillage.
                 tokio::spawn(async move {
                     let distant = match ouverte {
                         Some((s, _)) => Ok(s),
                         None => {
                             let via = via.lock().unwrap().clone();
-                            joindre(&cle, tunnel.as_ref(), &via, hote).await
+                            joindre(&acces, &via, hote).await
                         }
                     };
                     if let Ok(mut d) = distant {
@@ -398,7 +453,7 @@ impl Chemin {
     ///   autres instances s'il ne répond pas en direct.
     pub async fn ouvrir(self) -> Result<(String, u16)> {
         let h = &self.hote;
-        let tunnel = self.relais.tunnel.as_deref();
+        let tunnel = self.relais.acces.tunnel.as_deref();
         let local = |p: u16| (Ipv4Addr::LOCALHOST.to_string(), p);
         let tout_droit = (h.address.clone(), h.port);
         let en_ligne: Vec<Instance> = self
@@ -467,6 +522,8 @@ pub struct EtatPasserelle {
     pub site: Option<Id>,
     /// Dernier problème rencontré.
     pub erreur: Option<String>,
+    /// Connectée au service relais.
+    pub par_relais: bool,
     /// Connexions relayées en ce moment.
     pub relais: usize,
 }
@@ -489,6 +546,8 @@ pub(crate) struct Depart {
     pub tunnel: Option<Arc<Tunnel>>,
     /// Adresse de la base : dit quelle adresse locale annoncer.
     pub base: (String, u16),
+    /// Adresse du service relais.
+    pub relais: (String, u16),
     /// Hôtes connus, utilisés si la base ne répond pas.
     pub hotes: Vec<Host>,
 }
@@ -497,6 +556,10 @@ struct Service {
     d: Depart,
     etat: Arc<Mutex<EtatPasserelle>>,
     hotes: RwLock<Vec<Host>>,
+    /// Demande une annonce sans attendre la prochaine.
+    annoncer: Notify,
+    /// Connexions en cours d'authentification.
+    places: Arc<Semaphore>,
 }
 
 /// Adresse IPv4 de ce poste vue du réseau qui mène à `vers` ; aucune
@@ -538,13 +601,18 @@ impl Passerelle {
             hotes: RwLock::new(d.hotes.clone()),
             d,
             etat: etat.clone(),
+            annoncer: Notify::new(),
+            places: Arc::new(Semaphore::new(MAX_ACCUEIL)),
         });
         let annonce = tokio::spawn({
             let s = service.clone();
             async move {
                 let mut tic = tokio::time::interval(ANNONCE);
                 loop {
-                    tic.tick().await;
+                    tokio::select! {
+                        _ = tic.tick() => {}
+                        _ = s.annoncer.notified() => {}
+                    }
                     let r = s.annoncer(port).await;
                     let mut e = s.etat.lock().unwrap();
                     match r {
@@ -557,10 +625,10 @@ impl Passerelle {
                 }
             }
         });
+        let par_relais = tokio::spawn(service.clone().suivre_relais());
         let accueil = tokio::spawn(async move {
-            let places = Arc::new(Semaphore::new(MAX_ACCUEIL));
             loop {
-                let Ok(place) = places.clone().acquire_owned().await else {
+                let Ok(place) = service.places.clone().acquire_owned().await else {
                     break;
                 };
                 match ecoute.accept().await {
@@ -574,7 +642,7 @@ impl Passerelle {
         });
         Ok(Self {
             etat,
-            taches: vec![annonce, accueil],
+            taches: vec![annonce, accueil, par_relais],
             port,
         })
     }
@@ -612,7 +680,12 @@ impl Service {
                 .await
                 .map(|ip| format!("{ip}:{port}")),
         };
-        let adresses: Vec<String> = adresse.into_iter().collect();
+        let relie = self.etat.lock().unwrap().par_relais;
+        let adresses: Vec<String> = relie
+            .then(|| PAR_RELAIS.to_owned())
+            .into_iter()
+            .chain(adresse)
+            .collect();
         let site =
             d.db.announce_instance(&d.site.uid, &d.site.name, &d.site.machine, &adresses)
                 .await?;
@@ -635,6 +708,58 @@ impl Service {
             None => None,
         };
         Ok((site.id, alerte))
+    }
+
+    /// Garde une connexion d'écoute ouverte sur le service relais, et la
+    /// rouvre quand elle tombe.
+    async fn suivre_relais(self: Arc<Self>) {
+        let acces = Acces {
+            cle: self.d.cle.clone(),
+            tunnel: self.d.tunnel.clone(),
+            relais: self.d.relais.clone(),
+        };
+        loop {
+            if let Ok(numero) = relayeur::numero(&self.d.site.uid)
+                && let Ok(s) = acces.relais(Role::Ecoute, &numero).await
+            {
+                self.etat.lock().unwrap().par_relais = true;
+                self.annoncer.notify_one();
+                let _ = self.ecouter_relais(s, &acces).await;
+                self.etat.lock().unwrap().par_relais = false;
+            }
+            tokio::time::sleep(REPRISE_RELAIS).await;
+        }
+    }
+
+    /// Répond aux appels transmis par le relais, jusqu'à la coupure.
+    async fn ecouter_relais(self: &Arc<Self>, mut s: TcpStream, acces: &Acces) -> Result<()> {
+        let (mut lire, mut ecrire) = s.split();
+        let mut battement = tokio::time::interval(relayeur::BATTEMENT);
+        let mut limite = tokio::time::Instant::now() + relayeur::SILENCE;
+        loop {
+            let octet = tokio::select! {
+                _ = battement.tick() => {
+                    ecrire.write_u8(relayeur::BAT).await?;
+                    continue;
+                }
+                _ = tokio::time::sleep_until(limite) => return Ok(()),
+                o = lire.read_u8() => o?,
+            };
+            limite = tokio::time::Instant::now() + relayeur::SILENCE;
+            if octet != relayeur::APPEL {
+                continue;
+            }
+            let mut appel: Numero = [0; relayeur::NUMERO];
+            lire.read_exact(&mut appel).await?;
+            let (moi, acces) = (self.clone(), acces.clone());
+            tokio::spawn(async move {
+                if let Ok(place) = moi.places.clone().acquire_owned().await
+                    && let Ok(flux) = acces.relais(Role::Reponse, &appel).await
+                {
+                    moi.servir(flux, place).await;
+                }
+            });
+        }
     }
 
     async fn servir(

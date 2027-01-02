@@ -2254,10 +2254,11 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rackline-core"
-version = "1.9.68"
+version = "1.9.71"
 dependencies = [
  "argon2",
  "base64",
+ "blake2 0.11.0",
  "boringtun",
  "chacha20poly1305 0.11.0",
  "chrono",
@@ -2281,7 +2282,7 @@ dependencies = [
 
 [[package]]
 name = "rackline-tui"
-version = "1.9.68"
+version = "1.9.71"
 dependencies = [
  "anyhow",
  "clap",
