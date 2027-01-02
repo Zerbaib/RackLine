@@ -48,4 +48,6 @@ roxmltree = "0.21.3"
 serde_json.workspace = true
 # Keepalive TCP des relais entre sites (déjà tiré par tokio).
 socket2 = "0.6"
+# Salon du relais dérivé de la clé de la base (déjà tiré par argon2).
+blake2 = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

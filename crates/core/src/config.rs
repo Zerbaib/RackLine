@@ -106,6 +106,10 @@ pub struct SiteConfig {
     pub name: String,
     /// Port TCP de la passerelle.
     pub port: u16,
+    /// Service relais, `hôte:port` (vide : sur le serveur de la base, port
+    /// 8488).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub relais: String,
     /// Identifiant de cette instance, tiré au premier démarrage de la
     /// passerelle.
     pub uid: String,
@@ -119,6 +123,7 @@ impl Default for SiteConfig {
         Self {
             name: String::new(),
             port: crate::lien::PORT,
+            relais: String::new(),
             uid: String::new(),
             machine: String::new(),
         }
@@ -157,6 +162,18 @@ const AAD_WG_PSK: &[u8] = b"config:tunnel.preshared_key";
 pub const PSK_REMOVE: &str = "aucune";
 
 impl Config {
+    /// Où joindre le service relais.
+    pub fn relais(&self) -> (String, u16) {
+        let defaut = crate::lien::relayeur::PORT;
+        match self.site.relais.trim() {
+            "" => (self.database.host.clone(), defaut),
+            r => match r.rsplit_once(':').map(|(h, p)| (h, p.parse())) {
+                Some((h, Ok(p))) => (h.to_owned(), p),
+                _ => (r.to_owned(), defaut),
+            },
+        }
+    }
+
     /// Chemin du fichier de configuration.
     pub fn default_path() -> PathBuf {
         if let Some(p) = std::env::var_os("RACKLINE_CONFIG") {
@@ -629,6 +646,20 @@ mod tests {
             format!("[Peer]\nPublicKey = {pair}\nPersistentKeepalive = beaucoup\n"),
         ] {
             assert!(TunnelInput::from_wg_conf(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn adresse_du_relais() {
+        let mut c = Config::default();
+        c.database.host = "192.168.10.5".into();
+        for (saisi, attendu) in [
+            ("", ("192.168.10.5", 8488)),
+            ("10.66.0.1", ("10.66.0.1", 8488)),
+            ("relais.lan:9000", ("relais.lan", 9000)),
+        ] {
+            c.site.relais = saisi.into();
+            assert_eq!(c.relais(), (attendu.0.to_owned(), attendu.1));
         }
     }
 

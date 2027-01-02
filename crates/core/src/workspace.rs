@@ -109,10 +109,10 @@ impl Workspace {
         let snapshot = Snapshot::take(&db).await.unwrap_or_default();
         let _ = snapshot.save(&cache_path, &local);
         Ok(Self {
+            relais: relais(&config, &db_key, &monture),
             config,
             config_path: config_path.to_owned(),
             db,
-            relais: relais(&db_key, &monture),
             keys: Keys { local, db: db_key },
             monture,
             cache: std::sync::RwLock::new(snapshot),
@@ -153,10 +153,10 @@ impl Workspace {
         let db = Db::lazy(&host, port, &d.user, &db_password, &d.name);
         let link = Link::offline(now, snapshot.taken, &short_reason(&reason));
         Ok(Self {
+            relais: relais(&config, &db_key, &monture),
             config,
             config_path: config_path.to_owned(),
             db,
-            relais: relais(&db_key, &monture),
             keys: Keys { local, db: db_key },
             monture,
             cache: std::sync::RwLock::new(snapshot),
@@ -559,6 +559,7 @@ impl Workspace {
             db: self.db.clone(),
             tunnel: self.monture.as_ref().map(|m| m.tunnel.clone()),
             base: (d.host.clone(), d.port),
+            relais: self.config.relais(),
             hotes,
         })
         .await
@@ -809,10 +810,11 @@ fn tunnel_de(m: &Option<Monture>) -> Option<&Tunnel> {
     m.as_ref().map(|m| &*m.tunnel)
 }
 
-fn relais(cle: &MasterKey, m: &Option<Monture>) -> Arc<Relais> {
+fn relais(config: &Config, cle: &MasterKey, m: &Option<Monture>) -> Arc<Relais> {
     Arc::new(Relais::new(
         cle.clone(),
         m.as_ref().map(|m| m.tunnel.clone()),
+        config.relais(),
     ))
 }
 

@@ -93,6 +93,16 @@ impl MasterKey {
         XChaCha20Poly1305::new_from_slice(&self.0).expect("clé de 32 octets")
     }
 
+    /// Valeur dérivée de la clé, propre à `contexte` : la même pour tous
+    /// ceux qui ont la clé, et qui ne permet pas de la retrouver.
+    pub fn deriver(&self, contexte: &[u8]) -> [u8; 32] {
+        use blake2::digest::{KeyInit, Mac, consts::U32};
+        let mut m = <blake2::Blake2bMac<U32> as KeyInit>::new_from_slice(&self.0)
+            .expect("clé de 32 octets");
+        m.update(contexte);
+        m.finalize().into_bytes().into()
+    }
+
     /// Chiffre un secret. `aad` lie le chiffré à son contexte (table, nom...)
     /// pour qu'on ne puisse pas le recopier ailleurs.
     pub fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<Sealed> {
