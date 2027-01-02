@@ -180,7 +180,7 @@ pub fn draw(f: &mut Frame, app: &App, selected: usize) {
     f.render_widget(Clear, area);
     let cadre = block("Sites reliés");
     let [liste, infos] =
-        Layout::vertical([Constraint::Min(3), Constraint::Length(5)]).areas(cadre.inner(area));
+        Layout::vertical([Constraint::Min(3), Constraint::Length(7)]).areas(cadre.inner(area));
     f.render_widget(cadre, area);
     if app.instances.is_empty() {
         f.render_widget(
@@ -204,8 +204,7 @@ pub fn draw(f: &mut Frame, app: &App, selected: usize) {
         (Some(e), _) => Span::styled(format!("⚠ {e}"), Style::default().fg(WARN)),
         (None, Some(p)) => Span::styled(
             format!(
-                "Passerelle de ce poste active (port {}), {} connexion(s) relayée(s). Elle continue quand le coffre est verrouillé.",
-                p.port,
+                "Passerelle de ce poste active, {} connexion(s) relayée(s). Elle continue quand le coffre est verrouillé.",
                 p.etat().relais
             ),
             Style::default().fg(OK),
@@ -220,9 +219,24 @@ pub fn draw(f: &mut Frame, app: &App, selected: usize) {
         Some(Err(m)) => Span::styled(m.clone(), Style::default().fg(Color::Red)),
         None => Span::raw(""),
     };
+    let (h, port) = app.ws.config.relais();
+    let relais = match &app.passerelle {
+        Some(p) if p.etat().par_relais => Span::styled(
+            format!("● Connectée au service relais ({h}:{port})."),
+            Style::default().fg(OK),
+        ),
+        Some(_) => Span::styled(
+            format!(
+                "○ Pas de service relais sur {h}:{port} : liaison directe entre postes seulement."
+            ),
+            Style::default().fg(WARN),
+        ),
+        None => Span::raw(""),
+    };
     f.render_widget(
         Paragraph::new(vec![
             Line::from(passerelle),
+            Line::from(relais),
             Line::from(essai),
             Line::from(Span::styled(
                 "↵ essayer le lien   F5 actualiser   d retirer un poste éteint   Échap fermer",

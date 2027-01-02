@@ -1,0 +1,33 @@
+[Unit]
+Description=Relais entre les sites Rackline
+Documentation=https://github.com/Zerbaib/RackLine#lien-entre-sites
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/rackline-relais
+# Autre adresse ou autre port : systemctl edit rackline-relais, puis
+# [Service]
+# Environment=RACKLINE_RELAIS_ECOUTE=10.66.0.1:8488
+Restart=on-failure
+RestartSec=5
+# Aucun droit : il ne fait que transporter des connexions.
+DynamicUser=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target
